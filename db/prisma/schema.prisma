@@ -834,6 +834,16 @@ model WhatsAppWebhookEvent {
   @@map("whatsapp_webhook_events")
 }
 
+/// One delivered Consulta reply. Caps how much one WhatsApp number can spend.
+model ConsultaReply {
+  id        String   @id @default(cuid())
+  phoneE164 String   @map("phone_e164")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([phoneE164, createdAt])
+  @@map("consulta_replies")
+}
+
 // ─── Saipos data API (closed sales → Clube earn) ────────────────────────────
 
 enum SaiposConnectionStatus {

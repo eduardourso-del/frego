@@ -29,6 +29,8 @@ set +a
 : "${META_APP_ID:?META_APP_ID required}"
 : "${META_APP_SECRET:?META_APP_SECRET required}"
 : "${WHATSAPP_TOKEN_ENCRYPTION_KEY:?WHATSAPP_TOKEN_ENCRYPTION_KEY required}"
+: "${WHATSAPP_FREGO_PHONE_NUMBER_ID:?WHATSAPP_FREGO_PHONE_NUMBER_ID required}"
+: "${WHATSAPP_FREGO_ACCESS_TOKEN:?WHATSAPP_FREGO_ACCESS_TOKEN required}"
 : "${RESEND_API_KEY:?RESEND_API_KEY required}"
 # Approval links must open the live painel, never a developer machine.
 export ESTABLISHMENT_APP_ORIGIN="https://frego.app.br"
@@ -90,6 +92,8 @@ pairs = [
     ("META_APP_ID", os.environ["META_APP_ID"]),
     ("META_APP_SECRET", os.environ["META_APP_SECRET"]),
     ("WHATSAPP_TOKEN_ENCRYPTION_KEY", os.environ["WHATSAPP_TOKEN_ENCRYPTION_KEY"]),
+    ("WHATSAPP_FREGO_PHONE_NUMBER_ID", os.environ["WHATSAPP_FREGO_PHONE_NUMBER_ID"]),
+    ("WHATSAPP_FREGO_ACCESS_TOKEN", os.environ["WHATSAPP_FREGO_ACCESS_TOKEN"]),
 ]
 for key in (
     "META_EMBEDDED_CONFIG_ID",

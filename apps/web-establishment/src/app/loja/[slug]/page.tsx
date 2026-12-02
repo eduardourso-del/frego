@@ -32,11 +32,18 @@ export async function generateMetadata({
   if (!data) {
     return { title: 'Loja não encontrada' };
   }
+  const description =
+    data.business.slogan ?? `Clube de ${data.business.name} no Frego`;
+  const image = data.business.heroImageUrl ?? data.business.logoUrl ?? undefined;
   return {
     title: data.business.name,
-    description:
-      data.business.slogan ??
-      `Clube de ${data.business.name} no Frego`,
+    description,
+    openGraph: {
+      title: data.business.name,
+      description,
+      url: `https://frego.app.br/loja/${data.business.slug}`,
+      images: image ? [{ url: image }] : undefined,
+    },
   };
 }
 

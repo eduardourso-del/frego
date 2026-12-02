@@ -15,6 +15,8 @@ import {
 } from '../lib/whatsapp/templates.js';
 import { isPartnerOffboardEvent } from '../lib/whatsapp/token-grant.js';
 import { markWhatsAppGrantLostByWaba } from '../lib/whatsapp/token-maintain.js';
+import { answerConsulta, readConsultaInbound } from '../lib/whatsapp/consulta-answer.js';
+import { fregoConsultaSender } from '../lib/whatsapp/consulta-inbound.js';
 
 function eventKeyFromPayload(payload: unknown): string {
   const raw = JSON.stringify(payload);
@@ -201,7 +203,7 @@ export const metaWebhookRoutes: FastifyPluginAsync = async (app) => {
               value: change.value,
             });
 
-            await prisma.whatsAppWebhookEvent
+            const stored = await prisma.whatsAppWebhookEvent
               .create({
                 data: {
                   businessId,
@@ -211,9 +213,32 @@ export const metaWebhookRoutes: FastifyPluginAsync = async (app) => {
                   payload: change as object,
                 },
               })
+              .then(() => true)
               .catch((err: { code?: string }) => {
                 if (err?.code !== 'P2002') throw err;
+                return false;
               });
+
+            if (stored && change.field === 'messages') {
+              const messages = Array.isArray(change.value?.messages)
+                ? (change.value.messages as Array<{
+                    from?: string;
+                    text?: { body?: string };
+                    interactive?: { list_reply?: { id?: string } };
+                  }>)
+                : [];
+              const to = fregoConsultaSender({
+                phoneNumberId,
+                fregoPhoneNumberId: process.env.WHATSAPP_FREGO_PHONE_NUMBER_ID,
+                messages,
+              });
+              const inbound = to ? readConsultaInbound(messages[0] ?? {}) : null;
+              if (inbound) {
+                await answerConsulta(inbound, (msg, extra) =>
+                  request.log.error(extra ?? {}, msg),
+                );
+              }
+            }
           }
         }
       }
