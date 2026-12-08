@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file=.env src/index.ts",
-    "build": "tsc -p tsconfig.json && mkdir -p dist/data && cp src/data/municipios.json dist/data/municipios.json",
+    "build": "tsc -p tsconfig.json && mkdir -p dist/data && cp src/data/municipios.json src/data/municipio-centroids.json dist/data/",
+    "geocode-locations": "tsx --env-file=.env src/scripts/geocode-locations.ts",
     "start": "node --env-file=.env dist/index.js",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -19,10 +20,12 @@
     "firebase-admin": "^13.0.2",
     "google-auth-library": "^11.0.0",
     "libphonenumber-js": "^1.11.18",
+    "qrcode": "^1.5.4",
     "zod": "^3.24.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.7",
+    "@types/qrcode": "^1.5.6",
     "pino-pretty": "^13.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3"

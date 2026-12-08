@@ -1,7 +1,7 @@
 name: frego_mobile
 description: Frego — app do cliente e balcão do funcionário.
 publish_to: "none"
-version: 1.0.10+20261103104000
+version: 1.0.12+20261124105600
 
 environment:
   sdk: ^3.12.2
@@ -28,6 +28,11 @@ dependencies:
   qr_flutter: ^4.1.0
   wakelock_plus: ^1.8.0
   screen_brightness: ^2.1.11
+  geolocator: ^14.0.2
+  flutter_local_notifications: ^23.0.1
+  cronet_http: ^1.10.1
+  app_links: ^7.2.2
+  mobile_scanner: ^7.5.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -23,7 +23,55 @@ import { deleteCustomerAccount } from '../lib/delete-customer.js';
 import { loadBilling, presentBilling } from '../lib/billing.js';
 import { setCustomerFavorite } from '../lib/favorite.js';
 import { findCity } from '../lib/city.js';
+import { displayKmFrom } from '../lib/exploration.js';
+import { parseOrigin, type LatLng } from '../lib/geo.js';
 import { listMunicipalities } from '../lib/municipalities.js';
+import { consumeCountedCheckIns, recordCheckIn } from '../lib/check-in.js';
+
+const locationSelect = {
+  id: true,
+  name: true,
+  address: true,
+  city: true,
+  state: true,
+  latitude: true,
+  longitude: true,
+  isOpen: true,
+} as const;
+
+function presentLocations<
+  T extends {
+    id: string;
+    name: string;
+    address: string | null;
+    city: string | null;
+    state: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    isOpen: boolean;
+  },
+>(locations: T[], origin: LatLng | null) {
+  return locations.map((location) => {
+    const distanceKm = origin ? displayKmFrom(location, origin) : null;
+    return {
+      id: location.id,
+      name: location.name,
+      address: location.address,
+      isOpen: location.isOpen,
+      ...(distanceKm == null ? {} : { city: location.city, distanceKm }),
+    };
+  });
+}
+
+function presentBusiness<T extends { locations: Parameters<typeof presentLocations>[0] }>(
+  business: T,
+  origin: LatLng | null,
+) {
+  return {
+    ...business,
+    locations: presentLocations(business.locations, origin),
+  };
+}
 
 const redeemBody = z.object({
   businessId: z.string().min(1),
@@ -41,6 +89,8 @@ const updateCustomerBody = z.object({
   /** Marca o onboarding do app como concluído. */
   onboardingCompleted: z.boolean().optional(),
   notificationsEnabled: z.boolean().optional(),
+  boasVindasEnabled: z.boolean().optional(),
+  entradaEnabled: z.boolean().optional(),
   /** Cidade. Both fields together. Cannot be cleared. */
   city: z.string().trim().min(1).max(80).optional(),
   state: z.string().trim().min(2).max(2).optional(),
@@ -62,6 +112,8 @@ const customerPublicSelect = {
   birthday: true,
   onboardingCompleted: true,
   notificationsEnabled: true,
+  boasVindasEnabled: true,
+  entradaEnabled: true,
   city: true,
   state: true,
   browseCity: true,
@@ -171,6 +223,8 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
       body.birthday === undefined &&
       body.onboardingCompleted === undefined &&
       body.notificationsEnabled === undefined &&
+      body.boasVindasEnabled === undefined &&
+      body.entradaEnabled === undefined &&
       body.city === undefined &&
       body.state === undefined
     ) {
@@ -205,6 +259,12 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
           : {}),
         ...(body.notificationsEnabled !== undefined
           ? { notificationsEnabled: body.notificationsEnabled }
+          : {}),
+        ...(body.boasVindasEnabled !== undefined
+          ? { boasVindasEnabled: body.boasVindasEnabled }
+          : {}),
+        ...(body.entradaEnabled !== undefined
+          ? { entradaEnabled: body.entradaEnabled }
           : {}),
         ...(cidade
           ? { city: cidade.city, state: cidade.state }
@@ -271,6 +331,8 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
   /** Memberships do cliente (lojas) + pools de carimbos/pontos. */
   app.get('/me/memberships', async (request) => {
     const auth = requireCustomerAuth(request);
+    const query = request.query as { lat?: unknown; lng?: unknown };
+    const origin = parseOrigin(query.lat, query.lng);
     const memberships = await prisma.membership.findMany({
       where: { customerId: auth.customerId },
       include: {
@@ -290,12 +352,7 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
             status: true,
             type: true,
             locations: {
-              select: {
-                id: true,
-                name: true,
-                address: true,
-                isOpen: true,
-              },
+              select: locationSelect,
               orderBy: { createdAt: 'asc' },
             },
           },
@@ -322,7 +379,7 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
           isVip: m.isVip,
           isFavorite: m.isFavorite,
           associatedAt: m.associatedAt,
-          business: m.business,
+          business: presentBusiness(m.business, origin),
           pools: wallet.pools,
           stampDestinations: wallet.stampDestinations,
           stampsExpireDays: wallet.stampsExpireDays,
@@ -416,7 +473,8 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
    */
   app.get('/me/wallet', async (request, reply) => {
     const auth = requireCustomerAuth(request);
-    const query = request.query as { businessId?: string };
+    const query = request.query as { businessId?: string; lat?: unknown; lng?: unknown };
+    const origin = parseOrigin(query.lat, query.lng);
 
     const memberships = await prisma.membership.findMany({
       where: { customerId: auth.customerId },
@@ -436,12 +494,7 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
             pointsExpireDays: true,
             type: true,
             locations: {
-              select: {
-                id: true,
-                name: true,
-                address: true,
-                isOpen: true,
-              },
+              select: locationSelect,
               orderBy: { createdAt: 'asc' },
             },
           },
@@ -471,7 +524,7 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
     const wallet = { ...baseWallet, campaigns };
 
     return {
-      business: membership.business,
+      business: presentBusiness(membership.business, origin),
       membership: {
         id: membership.id,
         isVip: membership.isVip,
@@ -493,6 +546,34 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
   });
 
   /** Cliente escolhe campanha e resgata do pool. */
+  app.post('/me/check-in', async (request, reply) => {
+    const auth = requireCustomerAuth(request);
+    const body = z.object({ token: z.string().min(8).max(80) }).parse(request.body);
+    const result = await recordCheckIn({
+      token: body.token,
+      customerId: auth.customerId,
+    });
+    if (!result.ok) {
+      const status = result.error === 'NOT_FOUND' ? 404 : 409;
+      return reply.code(status).send({ error: result.error, status: result.status });
+    }
+    const wallet = await deriveWallet(result.membershipId, result.businessId);
+    return {
+      created: result.created,
+      alreadyToday: result.alreadyToday,
+      openedClube: result.openedClube,
+      counted: result.counted,
+      needed: result.needed,
+      civilDate: result.civilDate,
+      campaignId: result.campaignId,
+      campaignName: result.campaignName,
+      businessId: result.businessId,
+      businessName: result.businessName,
+      rewardTitle: result.rewardTitle,
+      wallet,
+    };
+  });
+
   app.post('/me/redeem', async (request, reply) => {
     const auth = requireCustomerAuth(request);
     const body = redeemBody.parse(request.body);
@@ -512,8 +593,13 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
       where: {
         id: body.campaignId,
         businessId: body.businessId,
-        status: 'active',
-        type: { in: ['stamps', 'spend', 'birthday', 'promo'] },
+        OR: [
+          {
+            status: 'active',
+            type: { in: ['stamps', 'spend', 'birthday', 'promo', 'checkin'] },
+          },
+          { status: 'paused', type: 'checkin' },
+        ],
       },
       include: {
         audienceSegment: { select: { id: true, rules: true } },
@@ -593,21 +679,56 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const voucher = createVoucherMeta();
+    const needed = campaign.stampsNeeded ?? 1;
 
-    const tx = await prisma.transaction.create({
-      data: {
-        businessId: body.businessId,
-        membershipId: membership.id,
-        campaignId: campaign.id,
-        locationId: location.id,
-        actorTeamMemberId: null,
-        actorCustomerId: auth.customerId,
-        type: 'redeem',
-        quantity,
-        unitKind: null,
-        metadata: voucher,
-      },
-    });
+    const tx =
+      campaign.type === 'checkin'
+        ? await prisma.$transaction(async (db) => {
+            const consumed = await consumeCountedCheckIns(db, {
+              campaignId: campaign.id,
+              membershipId: membership.id,
+              count: quantity * needed,
+            });
+            if (!consumed) {
+              throw new Error('NO_REWARD_AVAILABLE');
+            }
+            return db.transaction.create({
+              data: {
+                businessId: body.businessId,
+                membershipId: membership.id,
+                campaignId: campaign.id,
+                locationId: location.id,
+                actorTeamMemberId: null,
+                actorCustomerId: auth.customerId,
+                type: 'redeem',
+                quantity,
+                unitKind: null,
+                metadata: voucher,
+              },
+            });
+          }).catch((err: unknown) => {
+            if (err instanceof Error && err.message === 'NO_REWARD_AVAILABLE') {
+              return null;
+            }
+            throw err;
+          })
+        : await prisma.transaction.create({
+            data: {
+              businessId: body.businessId,
+              membershipId: membership.id,
+              campaignId: campaign.id,
+              locationId: location.id,
+              actorTeamMemberId: null,
+              actorCustomerId: auth.customerId,
+              type: 'redeem',
+              quantity,
+              unitKind: null,
+              metadata: voucher,
+            },
+          });
+    if (!tx) {
+      return reply.code(409).send({ error: 'NO_REWARD_AVAILABLE' });
+    }
 
     const next = await deriveWallet(membership.id, body.businessId);
     const rewardTitle = campaign.rewardTitle ?? campaign.name;

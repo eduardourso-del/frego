@@ -20,6 +20,7 @@ import {
   Layers,
   LayoutDashboard,
   Percent,
+  QrCode,
   Route,
   Settings,
   Stamp,
@@ -227,7 +228,7 @@ export function GuideView() {
               icon={LayoutDashboard}
               title="Painel"
               href="/dashboard"
-              lede="Hoje, 7 dias, 30 dias ou um intervalo que você escolhe. O percentual ao lado de cada número compara com o período anterior, da mesma duração. “Sem comparação” aparece quando ainda não dá para comparar."
+              lede="Hoje, 7 dias, 30 dias ou um intervalo que você escolhe. Hoje compara com o mesmo dia da semana passada, até a mesma hora. Os outros recortes comparam com o período anterior, da mesma duração. “Sem comparação” aparece quando ainda não dá para comparar."
             >
               <Block title="O que fazer agora">
                 <p>
@@ -237,7 +238,7 @@ export function GuideView() {
                 </p>
                 <ul className="mt-3 grid gap-2 sm:grid-cols-2">
                   <Signal icon={UserMinus} tone="danger">
-                    Clientes sem visita há 30 dias ou mais.
+                    Já visitaram, e a última visita foi há 30 dias ou mais.
                   </Signal>
                   <Signal icon={Crown} tone="danger">
                     VIPs sem visita há 30 dias ou mais.
@@ -263,6 +264,10 @@ export function GuideView() {
               </Block>
 
               <Block title="Quem veio">
+                <p className="mb-3 text-[13px] leading-relaxed text-[var(--color-neutral-500)]">
+                  A linha de cada cartão mostra a variação e o número do
+                  período anterior, do mesmo tamanho.
+                </p>
                 <Defs
                   items={[
                     ['Clientes ativos', 'Pessoas com visita neste período.'],
@@ -277,11 +282,16 @@ export function GuideView() {
                       'Carimbos, pontos e gasto',
                       'Cada um só aparece se o estabelecimento tiver campanha desse tipo. Gasto registrado é o valor lançado no balcão no programa de pontos.',
                     ],
+                    [
+                      'Check-ins',
+                      'Leituras do QR e quantas pessoas fizeram ao menos uma. Aparece quando o estabelecimento tem campanha de check-in.',
+                    ],
                   ]}
                 />
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <Callout title="Visitas nesta semana">
-                    Os últimos 7 dias, até hoje.
+                  <Callout title="Visitas no período">
+                    O recorte escolhido no topo. A barra clara é o período
+                    anterior, do mesmo tamanho.
                   </Callout>
                   <Callout title="Funil do clube">
                     Mostra a base de clientes, quem esteve ativo, quem voltou
@@ -342,8 +352,9 @@ export function GuideView() {
                     pouco saldo lançado.
                   </Callout>
                   <Callout title="Ao vivo">
-                    As últimas movimentações do balcão, lançamento ou
-                    confirmação, com a unidade e há quanto tempo.
+                    As últimas movimentações: lançamento ou confirmação no
+                    balcão e, quando houver campanha de check-in, o check-in
+                    feito agora.
                   </Callout>
                 </div>
               </Block>
@@ -354,7 +365,7 @@ export function GuideView() {
               icon={Target}
               title="Campanhas"
               href="/campaigns"
-              lede="Três escolhas: o tipo, o prêmio e para quem. O cartão ao lado do formulário mostra como o cliente vê no app. “Ativar agora” mostra a campanha no app. Desligar esconde a campanha, e ela fica inativa. A lista filtra por ativas e inativas, por tipo e por audiência."
+              lede="Três escolhas: o tipo, o prêmio e para quem. O cartão ao lado do formulário mostra como o cliente vê no app. “Ativar agora” mostra a campanha no app. Desligar esconde a campanha, e ela fica inativa. A lista filtra por ativas e inativas, por tipo e por audiência. Quem administra cria e altera. A equipe do balcão só consulta."
             >
               <div className="flex flex-col gap-3">
                 <TypeCard
@@ -425,6 +436,37 @@ export function GuideView() {
                   </p>
                 </TypeCard>
                 <TypeCard
+                  icon={QrCode}
+                  title="Check-in"
+                  fill="var(--color-mostarda)"
+                  bg="var(--color-card)"
+                  onFill="var(--color-grafite)"
+                >
+                  <p>
+                    O cliente aponta a câmera para o QR do cartaz. Vale um
+                    check-in por dia, no fuso do estabelecimento. A campanha
+                    define a cada quantos check-ins sai o prêmio. Só uma fica
+                    ativa por vez, e o mesmo cartaz vale em todas as unidades.
+                  </p>
+                  <p>
+                    Depois da primeira ativação, a meta e o prêmio ficam
+                    fixos. O nome da campanha e o limite de resgates continuam
+                    editáveis. O limite pode ficar sem teto, ou valer nesta
+                    campanha, por dia, por semana, por mês ou por ano. Com o
+                    limite nesta campanha esgotado, novos check-ins ficam
+                    suspensos até o limite subir. Nos outros períodos, o
+                    check-in do dia continua.
+                  </p>
+                  <p>
+                    O cartaz sai da lista de campanhas, com o estabelecimento,
+                    o prêmio, a meta e o QR. Trocar o QR encerra o link antigo
+                    e mantém a contagem. Pausar segura os check-ins novos; um
+                    prêmio já completo ainda pode ser resgatado. Arquivar
+                    encerra os check-ins que ainda não viraram prêmio. Na
+                    ficha do cliente, um membro tira um check-in por vez.
+                  </p>
+                </TypeCard>
+                <TypeCard
                   icon={Percent}
                   title="Promoção"
                   fill="var(--color-promo)"
@@ -448,7 +490,8 @@ export function GuideView() {
                 “O cliente ganha” é o texto do prêmio. “Nome no app” é o
                 título do cartão. A foto é opcional. Sem audiência escolhida, a
                 campanha vale para todos os clientes. Com audiência, ela vale
-                só para quem estiver nesse grupo na hora do resgate.
+                só para quem estiver nesse grupo na hora do resgate. O
+                check-in vale para qualquer cliente.
               </Callout>
             </Screen>
 
@@ -479,7 +522,7 @@ export function GuideView() {
                   <AudienceCard
                     title="Quase prêmio"
                     tone="primary"
-                    body="Chegaram a 80% ou mais da campanha principal."
+                    body="Passaram de 80% do prêmio e ainda não podem resgatar."
                   />
                   <AudienceCard
                     title="VIP"
@@ -536,7 +579,7 @@ export function GuideView() {
               icon={Users}
               title="Clientes"
               href="/customers"
-              lede="A base de clientes do estabelecimento. A busca usa nome ou telefone."
+              lede="A base de clientes do estabelecimento. Cada coluna filtra a lista, e a seta ordena."
             >
               <p className="text-[13px] font-semibold text-[var(--color-ink)]">
                 Atalhos
@@ -545,8 +588,8 @@ export function GuideView() {
                 {[
                   ['Todos', 'A base inteira'],
                   ['VIP', 'Marcados na ficha'],
-                  ['Sumidos', 'Sem visita há 30 dias ou mais'],
-                  ['Quase prêmio', 'Perto de ganhar o prêmio'],
+                  ['Sumidos', 'Já visitaram e a última visita foi há 30 dias ou mais'],
+                  ['Quase prêmio', 'Passaram de 80% e ainda não podem resgatar'],
                 ].map(([label, hint]) => (
                   <li
                     key={label}
@@ -565,7 +608,8 @@ export function GuideView() {
                 Cada ficha mostra visitas, saldo, etiquetas e o histórico. VIP
                 e etiquetas são marcas do estabelecimento: entram na regra da audiência e
                 no filtro da lista. Ao abrir uma audiência, você chega nesta
-                mesma lista, já filtrada.
+                mesma lista, já filtrada. Na campanha de check-in, a ficha
+                tem “Tirar um check-in”.
               </p>
             </Screen>
 
@@ -590,7 +634,8 @@ export function GuideView() {
               />
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <Callout title="Atividade">
-                  Carimbos, pontos e resgates por dia, semana ou mês.
+                  Carimbos, pontos e resgates por dia, semana ou mês. Com
+                  campanha de check-in, o gráfico também conta os check-ins.
                 </Callout>
                 <Callout title="Retenção por mês de cadastro">
                   De quem entrou naquele mês, quantos voltaram depois.
@@ -618,6 +663,10 @@ export function GuideView() {
                     [
                       'Receita no resgate',
                       'Vendas registradas na confirmação do voucher ou no uso do cashback. Se alguma confirmação veio sem valor, aparece quantas tinham o valor preenchido, por exemplo “3 de 5 com valor”.',
+                    ],
+                    [
+                      'Check-ins',
+                      'Na campanha de check-in, a linha mostra os check-ins e as pessoas do período.',
                     ],
                   ]}
                 />

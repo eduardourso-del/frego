@@ -4,10 +4,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../explore/cidade_gate_page.dart';
+import '../explore/city_picker.dart';
+import '../explore/device_location.dart';
 import '../explore/explore_page.dart';
 import '../history/history_page.dart';
 import '../profile/profile_page.dart';
 import '../rewards/rewards_page.dart';
+import '../shops/check_in_page.dart';
+import '../shops/check_in_scan_page.dart';
 import '../shops/campaign_detail_page.dart';
 import '../shops/earn_detail_page.dart';
 import '../shops/pesquisa_page.dart';
@@ -15,6 +19,7 @@ import '../shops/shop_detail_page.dart';
 import '../shops/shops_page.dart';
 import '../../analytics/frego_telemetry.dart';
 import '../../api/frego_api.dart';
+import '../../notifications/check_in_links.dart';
 import '../../notifications/push_service.dart';
 import '../../theme/frego_icons.dart';
 import '../../theme/frego_theme.dart';
@@ -53,6 +58,8 @@ class _CustomerShellState extends State<CustomerShell> {
   int _historyRefresh = 0;
   bool _checkingCidade = false;
   bool _needsCidade = false;
+  bool _offerLocation = false;
+  CityChoice? _cidade;
   late final CupertinoTabController _cupertinoTabs;
 
   @override
@@ -60,6 +67,7 @@ class _CustomerShellState extends State<CustomerShell> {
     super.initState();
     _cupertinoTabs = CupertinoTabController(initialIndex: 0);
     PendingPushOpen.target.addListener(_openPendingPush);
+    CheckInLinks.pending.addListener(_openPendingCheckIn);
     if (!widget.deferCidade) {
       _checkingCidade = true;
       unawaited(_checkCidade());
@@ -67,6 +75,7 @@ class _CustomerShellState extends State<CustomerShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(PushService.syncIfAuthorized());
       _openPendingPush();
+      _openPendingCheckIn();
     });
     unawaited(FregoTelemetry.screen(_tabScreens[_index]));
   }
@@ -74,19 +83,28 @@ class _CustomerShellState extends State<CustomerShell> {
   @override
   void dispose() {
     PendingPushOpen.target.removeListener(_openPendingPush);
+    CheckInLinks.pending.removeListener(_openPendingCheckIn);
     _cupertinoTabs.dispose();
     super.dispose();
   }
 
   Future<void> _checkCidade() async {
     try {
+      final offered = await DeviceLocation.wasOffered();
       final data = await fetchMyCustomer();
       final customer = data['customer'] as Map<String, dynamic>?;
       final city = (customer?['city'] as String?)?.trim();
+      final state = (customer?['state'] as String?)?.trim();
+      final choice =
+          city == null || city.isEmpty || state == null || state.isEmpty
+          ? null
+          : CityChoice(city: city, state: state);
       if (!mounted) return;
       setState(() {
         _checkingCidade = false;
-        _needsCidade = city == null || city.isEmpty;
+        _cidade = choice;
+        _needsCidade = choice == null;
+        _offerLocation = !offered;
       });
     } catch (_) {
       if (mounted) setState(() => _checkingCidade = false);
@@ -111,9 +129,34 @@ class _CustomerShellState extends State<CustomerShell> {
         transactionId: target.transactionId,
         quantity: target.quantity,
       ),
+      'entrada'
+          when target.city != null &&
+              target.city!.isNotEmpty &&
+              target.state != null &&
+              target.state!.isNotEmpty =>
+        ShopDetailPage(
+          businessId: target.businessId,
+          explorationCity: target.city,
+          explorationState: target.state,
+        ),
       _ => ShopDetailPage(businessId: target.businessId),
     };
     FregoAdaptive.push(context, page, rootNavigator: true);
+  }
+
+  void _openPendingCheckIn() {
+    final token = CheckInLinks.take();
+    if (token == null || !mounted) return;
+    FregoAdaptive.push(
+      context,
+      CheckInPage(
+        token: token,
+        onRecorded: () {
+          if (mounted) setState(() => _shopsRefresh++);
+        },
+      ),
+      rootNavigator: true,
+    );
   }
 
   void _openReadyRewards() {
@@ -139,15 +182,15 @@ class _CustomerShellState extends State<CustomerShell> {
   }
 
   Widget _shopsPage() => ShopsPage(
-        phoneE164: widget.phoneE164,
-        refreshToken: _shopsRefresh,
-        onOpenReadyRewards: _openReadyRewards,
-      );
+    phoneE164: widget.phoneE164,
+    refreshToken: _shopsRefresh,
+    onOpenReadyRewards: _openReadyRewards,
+  );
 
   Widget _explorePage() => ExplorePage(
-        refreshToken: _exploreRefresh,
-        onOpenReadyRewards: _openReadyRewards,
-      );
+    refreshToken: _exploreRefresh,
+    onOpenReadyRewards: _openReadyRewards,
+  );
 
   Widget _rewardsPage() => RewardsPage(refreshToken: _rewardsRefresh);
 
@@ -165,19 +208,24 @@ class _CustomerShellState extends State<CustomerShell> {
   );
 
   Widget _pageAt(int index) {
-    switch (index) {
-      case 1:
-        return _shopsPage();
-      case 2:
-        return _rewardsPage();
-      case 3:
-        return _historyPage();
-      case 4:
-        return _profilePage();
-      case 0:
-      default:
-        return _explorePage();
-    }
+    final page = switch (index) {
+      1 => _shopsPage(),
+      2 => _rewardsPage(),
+      3 => _historyPage(),
+      4 => _profilePage(),
+      _ => _explorePage(),
+    };
+    return _CheckInLayer(
+      onRecorded: () {
+        if (!mounted) return;
+        setState(() {
+          _shopsRefresh++;
+          _exploreRefresh++;
+          _rewardsRefresh++;
+        });
+      },
+      child: page,
+    );
   }
 
   @override
@@ -188,15 +236,27 @@ class _CustomerShellState extends State<CustomerShell> {
     final home = FregoAdaptive.useCupertino(context)
         ? _cupertinoHome()
         : _materialHome();
-    if (!_needsCidade) return home;
+    if (!_needsCidade && !_offerLocation) return home;
     return PopScope(
       canPop: false,
       child: Stack(
         fit: StackFit.expand,
         children: [
           // Own widget so the shell does not rebuild when the keyboard opens.
-          _HomeBehindSheet(child: home),
-          CidadeGatePage(onPicked: () => setState(() => _needsCidade = false)),
+          // The explore search field stays out of the focus tree, or iOS
+          // hands it the keyboard and drops it again.
+          _HomeBehindSheet(
+            child: ExcludeFocus(child: IgnorePointer(child: home)),
+          ),
+          CidadeGatePage(
+            initialCity: _needsCidade ? null : _cidade,
+            onPicked: () => setState(() {
+              _needsCidade = false;
+              _offerLocation = false;
+              _exploreRefresh++;
+              _shopsRefresh++;
+            }),
+          ),
         ],
       ),
     );
@@ -254,13 +314,7 @@ class _CustomerShellState extends State<CustomerShell> {
     return Scaffold(
       body: IndexedStack(
         index: _index,
-        children: [
-          _explorePage(),
-          _shopsPage(),
-          _rewardsPage(),
-          _historyPage(),
-          _profilePage(),
-        ],
+        children: [for (var i = 0; i < 5; i++) _pageAt(i)],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
@@ -295,6 +349,27 @@ class _CustomerShellState extends State<CustomerShell> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CheckInLayer extends StatelessWidget {
+  const _CheckInLayer({required this.child, required this.onRecorded});
+
+  final Widget child;
+  final VoidCallback onRecorded;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(child: child),
+        Positioned(
+          right: 16,
+          bottom: 16,
+          child: CheckInFab(onRecorded: onRecorded),
+        ),
+      ],
     );
   }
 }

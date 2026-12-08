@@ -9,11 +9,16 @@ import { shouldOmitFromLedger } from '../lib/ledger-meta.js';
 import { civilYmd } from '../lib/promo.js';
 import { loadTagsByMembershipIds } from '../lib/tags.js';
 import { closeToldExpiryNotices } from '../lib/notify/close-told-expiry.js';
+import { storeLocationPoint } from '../lib/geocode.js';
 import { patchBusinessCampaign } from './campaigns.js';
 import {
   emailOwnerIfApproved,
   emailOwnerIfRefused,
 } from '../lib/mail/business-approved.js';
+import {
+  queueEntrada,
+  shouldQueueEntrada,
+} from '../lib/push/entrada-notify.js';
 
 const STATUSES = [
   'pending',
@@ -949,6 +954,29 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       );
     }
 
+    const nextStatus =
+      body.status && body.status !== existing.status
+        ? body.status
+        : existing.status;
+    const nextVisible =
+      body.explorationVisible === undefined
+        ? existing.explorationVisible
+        : body.explorationVisible;
+    if (
+      shouldQueueEntrada({
+        previousStatus: existing.status,
+        previousVisible: existing.explorationVisible,
+        nextStatus,
+        nextVisible,
+        alreadySent: existing.entradaSentAt != null,
+      })
+    ) {
+      queueEntrada({
+        businessId: id,
+        log: (msg, extra) => request.log.info({ msg, ...extra }),
+      });
+    }
+
     const detail = await loadBusinessDetail(id);
     return detail;
   });
@@ -976,6 +1004,9 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
           name: body.name,
           address: body.address === undefined ? undefined : body.address,
           isOpen: body.isOpen,
+          ...(body.address !== undefined
+            ? { latitude: null, longitude: null }
+            : {}),
         },
         select: {
           id: true,
@@ -984,6 +1015,10 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
           isOpen: true,
         },
       });
+
+      if (typeof body.address === 'string' && body.address.trim()) {
+        await storeLocationPoint(location.id);
+      }
 
       return { location };
     },
@@ -1007,6 +1042,20 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     const updated = await setBusinessStatus(id, 'trial');
     await startTrial(id);
     await emailOwnerIfApproved(request.log, 'pending', 'trial', updated);
+    if (
+      shouldQueueEntrada({
+        previousStatus: business.status,
+        previousVisible: business.explorationVisible,
+        nextStatus: 'trial',
+        nextVisible: business.explorationVisible,
+        alreadySent: business.entradaSentAt != null,
+      })
+    ) {
+      queueEntrada({
+        businessId: id,
+        log: (msg, extra) => request.log.info({ msg, ...extra }),
+      });
+    }
 
     return {
       business: {

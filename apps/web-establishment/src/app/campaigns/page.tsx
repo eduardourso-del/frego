@@ -3,7 +3,7 @@
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Stamp, Coins, Cake, ImageIcon, Banknote, Percent } from 'lucide-react';
+import { Stamp, Coins, Cake, ImageIcon, Banknote, Percent, Printer, QrCode } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import {
   CampaignCreateForm,
@@ -55,6 +55,7 @@ type Campaign = {
   redeemPeriod?: string | null;
   birthdayWindow?: 'days' | 'month' | null;
   birthdayWindowDays?: number | null;
+  checkInToken?: string | null;
 };
 
 type CampaignPerformance = {
@@ -95,7 +96,22 @@ const TYPE_FILTERS: { value: TypeFilter; label: string }[] = [
   { value: 'birthday', label: 'Aniversário' },
   { value: 'cashback', label: 'Cashback' },
   { value: 'promo', label: 'Promoção' },
+  { value: 'checkin', label: 'Check-in' },
 ];
+
+function parseCampaignType(raw: string | null): CampaignType | null {
+  if (
+    raw === 'stamps' ||
+    raw === 'spend' ||
+    raw === 'birthday' ||
+    raw === 'cashback' ||
+    raw === 'promo' ||
+    raw === 'checkin'
+  ) {
+    return raw;
+  }
+  return null;
+}
 
 function parseStatusFilter(raw: string | null): StatusFilter {
   if (raw === 'active' || raw === 'inactive' || raw === 'all') return raw;
@@ -108,7 +124,8 @@ function parseTypeFilter(raw: string | null): TypeFilter {
     raw === 'spend' ||
     raw === 'birthday' ||
     raw === 'cashback' ||
-    raw === 'promo'
+    raw === 'promo' ||
+    raw === 'checkin'
   ) {
     return raw;
   }
@@ -134,10 +151,11 @@ function composeQueryKeys() {
     'fromAudience',
     'audienceId',
     'audienceName',
-    'campaignName',
-    'rewardTitle',
-    ...RULE_KEYS,
-  ];
+  'campaignName',
+  'rewardTitle',
+  'campaignType',
+  ...RULE_KEYS,
+];
 }
 
 function parseRulesFromSearch(searchParams: URLSearchParams) {
@@ -178,13 +196,15 @@ function badgeTitleForAudience(name: string, rules: Record<string, unknown>) {
   if (
     n === 'alto valor' ||
     n === 'quem mais gastou' ||
-    n === 'quem voltou'
+    n === 'quem voltou' ||
+    n === 'quem mais volta'
   ) {
     return 'Cliente do estabelecimento';
   }
   if (n === 'em risco' || n === 'quem sumiu') return 'De volta ao estabelecimento';
   if (n === 'quase prêmio' || n === 'quase premio') return 'Quase lá';
   if (n === 'vip' || n === 'vips quietos') return 'VIP do estabelecimento';
+  if (n === 'veio uma vez') return 'Sua próxima visita';
   if (name.trim()) return name.trim();
   return typeof rules.spendCentsMin === 'number' ? 'Cliente do estabelecimento' : name;
 }
@@ -231,6 +251,7 @@ export default function CampaignsPage() {
 
 function CampaignsPageContent() {
   const { authHeaders, business } = useBusiness();
+  const canManage = business?.role !== 'employee';
   const router = useRouter();
   const searchParams = useSearchParams();
   const statusFilter = parseStatusFilter(searchParams.get('status'));
@@ -243,17 +264,18 @@ function CampaignsPageContent() {
   const compose = searchParams.get('compose') === '1';
   const urlCampaignName = searchParams.get('campaignName');
   const urlRewardTitle = searchParams.get('rewardTitle');
+  const urlCampaignType = parseCampaignType(searchParams.get('campaignType'));
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [audiences, setAudiences] = useState<AudienceOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [showForm, setShowForm] = useState(() =>
-    Boolean(urlAudienceId || fromAudience || compose),
-  );
+  const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(() => ({
     ...emptyForm,
+    type: urlCampaignType ?? emptyForm.type,
+    stampsNeeded: urlCampaignType === 'promo' ? 1 : emptyForm.stampsNeeded,
     audienceSegmentId: urlAudienceId ?? '',
     name:
       urlCampaignName?.trim() ||
@@ -270,7 +292,7 @@ function CampaignsPageContent() {
   );
   const [perfOpenId, setPerfOpenId] = useState<string | null>(null);
   const formSectionRef = useRef<HTMLDivElement | null>(null);
-  const audienceBootstrapKey = `${urlAudienceId ?? ''}|${fromAudience ?? ''}|${urlAudienceName ?? ''}|${compose ? '1' : ''}|${urlCampaignName ?? ''}|${urlRewardTitle ?? ''}`;
+  const audienceBootstrapKey = `${urlAudienceId ?? ''}|${fromAudience ?? ''}|${urlAudienceName ?? ''}|${compose ? '1' : ''}|${urlCampaignName ?? ''}|${urlRewardTitle ?? ''}|${urlCampaignType ?? ''}`;
   const audienceBootstrapped = useRef<string | null>(null);
 
   const filteredCampaigns = useMemo(
@@ -324,6 +346,21 @@ function CampaignsPageContent() {
     return { all: inTypeAudience.length, active, inactive };
   }, [campaigns, typeFilter, audienceFilter]);
 
+  const audienceOptions = useMemo(() => {
+    if (audiences.length > 0) return audiences;
+    const byId = new Map<string, AudienceOption>();
+    for (const c of campaigns) {
+      const id = c.audienceSegment?.id || c.audienceSegmentId;
+      if (!id || byId.has(id)) continue;
+      byId.set(id, {
+        id,
+        name: c.audienceSegment?.name || 'Audiência',
+        memberCount: c.audienceMemberCount ?? c.audienceSegment?.memberCount ?? 0,
+      });
+    }
+    return [...byId.values()];
+  }, [audiences, campaigns]);
+
   function replaceCampaignsQuery(mutate: (params: URLSearchParams) => void) {
     const params = new URLSearchParams(searchParams.toString());
     mutate(params);
@@ -367,10 +404,12 @@ function CampaignsPageContent() {
       const headers = await authHeaders();
       const [campRes, audRes] = await Promise.all([
         fetch(`${API_URL}/campaigns`, { headers }),
-        fetch(`${API_URL}/audiences`, { headers }),
+        canManage
+          ? fetch(`${API_URL}/audiences`, { headers })
+          : Promise.resolve(null),
       ]);
       const campJson = await campRes.json().catch(() => ({}));
-      const audJson = await audRes.json().catch(() => ({}));
+      const audJson = audRes ? await audRes.json().catch(() => ({})) : {};
       if (!campRes.ok) {
         throw new Error(
           (campJson as { error?: string }).error ??
@@ -379,38 +418,44 @@ function CampaignsPageContent() {
       }
       setCampaigns(campJson.campaigns ?? []);
       setAudiences(
-        (audJson.audiences ?? []).map(
-          (a: { id: string; name: string; memberCount: number }) => ({
-            id: a.id,
-            name: a.name,
-            memberCount: a.memberCount,
-          }),
-        ),
+        canManage
+          ? (audJson.audiences ?? []).map(
+              (a: { id: string; name: string; memberCount: number }) => ({
+                id: a.id,
+                name: a.name,
+                memberCount: a.memberCount,
+              }),
+            )
+          : [],
       );
 
-      const withHistory = (campJson.campaigns ?? []).filter(
-        (c: Campaign) => c.status === 'active' || c.status === 'paused',
-      ) as Campaign[];
-      const perfEntries = await Promise.all(
-        withHistory.slice(0, 12).map(async (c) => {
-          try {
-            const res = await fetch(
-              `${API_URL}/campaigns/${c.id}/performance?range=30d`,
-              { headers },
-            );
-            const json = await res.json();
-            if (!res.ok) return null;
-            return [c.id, json.performance as CampaignPerformance] as const;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      const next: Record<string, CampaignPerformance> = {};
-      for (const entry of perfEntries) {
-        if (entry) next[entry[0]] = entry[1];
+      if (!canManage) {
+        setPerfById({});
+      } else {
+        const withHistory = (campJson.campaigns ?? []).filter(
+          (c: Campaign) => c.status === 'active' || c.status === 'paused',
+        ) as Campaign[];
+        const perfEntries = await Promise.all(
+          withHistory.slice(0, 12).map(async (c) => {
+            try {
+              const res = await fetch(
+                `${API_URL}/campaigns/${c.id}/performance?range=30d`,
+                { headers },
+              );
+              const json = await res.json();
+              if (!res.ok) return null;
+              return [c.id, json.performance as CampaignPerformance] as const;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        const next: Record<string, CampaignPerformance> = {};
+        for (const entry of perfEntries) {
+          if (entry) next[entry[0]] = entry[1];
+        }
+        setPerfById(next);
       }
-      setPerfById(next);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro';
       setError(
@@ -424,7 +469,7 @@ function CampaignsPageContent() {
     } finally {
       setLoading(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, canManage]);
 
   useEffect(() => {
     void load();
@@ -437,6 +482,7 @@ function CampaignsPageContent() {
   // Open create form immediately when arriving from Painel/Relatórios/Clientes.
   // Audience create can finish after the form is already on screen.
   useEffect(() => {
+    if (!canManage) return;
     if (!urlAudienceId && !fromAudience && !compose) return;
     if (audienceBootstrapped.current === audienceBootstrapKey) return;
 
@@ -454,6 +500,8 @@ function CampaignsPageContent() {
     setEditingId(null);
     setForm({
       ...emptyForm,
+      type: urlCampaignType ?? emptyForm.type,
+      stampsNeeded: urlCampaignType === 'promo' ? 1 : emptyForm.stampsNeeded,
       audienceSegmentId: urlAudienceId ?? '',
       name: seededName,
       rewardTitle: seededReward,
@@ -552,6 +600,7 @@ function CampaignsPageContent() {
       cancelled = true;
     };
   }, [
+    canManage,
     audienceBootstrapKey,
     urlAudienceId,
     urlAudienceName,
@@ -559,6 +608,7 @@ function CampaignsPageContent() {
     compose,
     urlCampaignName,
     urlRewardTitle,
+    urlCampaignType,
     searchParams,
     authHeaders,
   ]);
@@ -602,7 +652,9 @@ function CampaignsPageContent() {
             ? 'cashback'
             : c.type === 'promo'
               ? 'promo'
-              : 'stamps';
+              : c.type === 'checkin'
+                ? 'checkin'
+                : 'stamps';
     const period: PromoPeriod =
       c.redeemPeriod === 'day' ||
       c.redeemPeriod === 'week' ||
@@ -636,6 +688,7 @@ function CampaignsPageContent() {
       redeemPeriod: period,
       cartela: Boolean(c.cartela),
       cartelaLocked: Boolean(c.activatedAt),
+      promiseLocked: c.type === 'checkin' && Boolean(c.activatedAt),
       birthdayWindow: c.birthdayWindow === 'month' ? 'month' : 'days',
       birthdayWindowDays: c.birthdayWindowDays ?? 7,
     });
@@ -702,6 +755,15 @@ function CampaignsPageContent() {
                 redeemPeriod: form.unlimited ? null : form.redeemPeriod,
                 cartela: form.cartela,
               }
+            : form.type === 'checkin'
+              ? {
+                  weekdays: [],
+                  redeemMax: form.unlimited ? null : form.redeemMax,
+                  redeemPeriod: form.unlimited ? null : form.redeemPeriod,
+                  audienceSegmentId: null,
+                  startsOn: null,
+                  endsOn: null,
+                }
             : form.type === 'birthday'
               ? {
                   weekdays: [],
@@ -823,17 +885,20 @@ function CampaignsPageContent() {
               Campanhas
             </h1>
             <p className="mt-1.5 max-w-xl text-[14px] leading-relaxed text-[var(--color-neutral-500)] md:text-[15px]">
-              O cliente vê e resgata no aplicativo. Cada campanha tem um
-              prêmio e, se quiser, uma audiência.
+              {canManage
+                ? 'O cliente vê e resgata no aplicativo. Cada campanha tem um prêmio e, se quiser, uma audiência.'
+                : 'As campanhas disponíveis neste estabelecimento. A equipe consulta; quem administra cria e altera.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => (showForm ? closeForm() : openCreate())}
-            className="min-h-11 w-full rounded-[12px] bg-[var(--color-primary-500)] px-4 text-[15px] font-semibold text-white shadow-[var(--shadow-cta)] transition-[transform,background] enabled:active:scale-[0.98] sm:w-auto"
-          >
-            {showForm ? 'Cancelar' : 'Nova campanha'}
-          </button>
+          {canManage ? (
+            <button
+              type="button"
+              onClick={() => (showForm ? closeForm() : openCreate())}
+              className="min-h-11 w-full rounded-[12px] bg-[var(--color-primary-500)] px-4 text-[15px] font-semibold text-white shadow-[var(--shadow-cta)] transition-[transform,background] enabled:active:scale-[0.98] sm:w-auto"
+            >
+              {showForm ? 'Cancelar' : 'Nova campanha'}
+            </button>
+          ) : null}
         </header>
 
         {error && (
@@ -844,62 +909,40 @@ function CampaignsPageContent() {
 
         {!showForm && (
           <div className="mb-5 flex flex-col gap-2">
-            <div
-              className="flex gap-1 overflow-x-auto rounded-[14px] bg-[var(--color-neutral-100)] p-1"
-              role="tablist"
-              aria-label="Filtrar por status"
-            >
-              {FILTERS.map((f) => {
-                const selected = statusFilter === f.key;
-                const count = filterCounts[f.key];
-                return (
-                  <button
-                    key={f.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setStatusFilter(f.key)}
-                    className={`min-h-9 shrink-0 rounded-[11px] px-3.5 text-[13px] font-semibold transition-all ${
-                      selected
-                        ? 'bg-[var(--color-card)] text-[var(--color-ink)] shadow-[0_1px_3px_rgba(16,24,40,0.08)]'
-                        : 'text-[var(--color-neutral-500)] hover:text-[var(--color-ink)]'
-                    }`}
-                  >
-                    {f.label}
-                    {!loading && (
-                      <span className="ml-1.5 font-medium text-[var(--color-neutral-400)]">
-                        {count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              <SegmentedControl
-                value={typeFilter}
-                options={TYPE_FILTERS.map((f) => ({
-                  value: f.value,
-                  label: f.label,
-                  icon:
-                    f.value === 'stamps' ? (
-                      <Stamp size={14} strokeWidth={2.25} aria-hidden />
-                    ) : f.value === 'spend' ? (
-                      <Coins size={14} strokeWidth={2.25} aria-hidden />
-                    ) : f.value === 'birthday' ? (
-                      <Cake size={14} strokeWidth={2.25} aria-hidden />
-                    ) : f.value === 'cashback' ? (
-                      <Banknote size={14} strokeWidth={2.25} aria-hidden />
-                    ) : f.value === 'promo' ? (
-                      <Percent size={14} strokeWidth={2.25} aria-hidden />
-                    ) : undefined,
-                }))}
-                onChange={setTypeFilter}
-                ariaLabel="Filtrar por tipo"
-                className="min-w-0 flex-1"
-              />
-              <div className="flex shrink-0 items-center gap-2 sm:w-auto">
-                <label className="block sm:w-[220px]">
+              <div
+                className="flex min-w-0 flex-1 gap-1 overflow-x-auto rounded-[14px] bg-[var(--color-neutral-100)] p-1"
+                role="tablist"
+                aria-label="Filtrar por status"
+              >
+                {FILTERS.map((f) => {
+                  const selected = statusFilter === f.key;
+                  const count = filterCounts[f.key];
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setStatusFilter(f.key)}
+                      className={`min-h-9 shrink-0 rounded-[11px] px-3.5 text-[13px] font-semibold transition-all ${
+                        selected
+                          ? 'bg-[var(--color-card)] text-[var(--color-ink)] shadow-[0_1px_3px_rgba(16,24,40,0.08)]'
+                          : 'text-[var(--color-neutral-500)] hover:text-[var(--color-ink)]'
+                      }`}
+                    >
+                      {f.label}
+                      {!loading && (
+                        <span className="ml-1.5 font-medium text-[var(--color-neutral-400)]">
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <label className="block w-full sm:w-[220px]">
                   <span className="sr-only">Audiência</span>
                   <select
                     value={audienceFilter}
@@ -909,24 +952,50 @@ function CampaignsPageContent() {
                   >
                     <option value="">Todas as audiências</option>
                     <option value="none">Todo o estabelecimento</option>
-                    {audiences.map((a) => (
+                    {audienceOptions.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name} ({a.memberCount})
+                        {a.name}
+                        {canManage ? ` (${a.memberCount})` : ''}
                       </option>
                     ))}
                   </select>
                 </label>
-                <Link
-                  href="/audiences"
-                  className="shrink-0 text-[12px] font-semibold text-[var(--color-primary-500)]"
-                >
-                  Gerenciar
-                </Link>
+                {canManage ? (
+                  <Link
+                    href="/audiences"
+                    className="shrink-0 text-[12px] font-semibold text-[var(--color-primary-500)]"
+                  >
+                    Gerenciar
+                  </Link>
+                ) : null}
               </div>
             </div>
+            <SegmentedControl
+              value={typeFilter}
+              options={TYPE_FILTERS.map((f) => ({
+                value: f.value,
+                label: f.label,
+                icon:
+                  f.value === 'stamps' ? (
+                    <Stamp size={14} strokeWidth={2.25} aria-hidden />
+                  ) : f.value === 'spend' ? (
+                    <Coins size={14} strokeWidth={2.25} aria-hidden />
+                  ) : f.value === 'birthday' ? (
+                    <Cake size={14} strokeWidth={2.25} aria-hidden />
+                  ) : f.value === 'cashback' ? (
+                    <Banknote size={14} strokeWidth={2.25} aria-hidden />
+                  ) : f.value === 'promo' ? (
+                    <Percent size={14} strokeWidth={2.25} aria-hidden />
+                  ) : f.value === 'checkin' ? (
+                    <QrCode size={14} strokeWidth={2.25} aria-hidden />
+                  ) : undefined,
+              }))}
+              onChange={setTypeFilter}
+              ariaLabel="Filtrar por tipo"
+            />
           </div>
         )}
-        {showForm && (
+        {canManage && showForm && (
           <div ref={formSectionRef}>
             <CampaignCreateForm
               form={form}
@@ -943,15 +1012,16 @@ function CampaignsPageContent() {
           </div>
         )}
 
-        {!showForm && (loading ? (
+        {!(canManage && showForm) && (loading ? (
           <p className="text-[15px] text-[var(--color-neutral-500)]">
             Carregando…
           </p>
         ) : campaigns.length === 0 ? (
           <div className="rounded-[16px] border border-dashed border-[var(--color-neutral-200)] p-8 text-center">
             <p className="text-[15px] text-[var(--color-neutral-500)]">
-              Nenhuma campanha ainda. Crie carimbos, pontos, cashback ou um
-              presente de aniversário.
+              {canManage
+                ? 'Nenhuma campanha ainda. Crie carimbos, pontos, cashback ou um presente de aniversário.'
+                : 'Nenhuma campanha disponível.'}
             </p>
           </div>
         ) : filteredCampaigns.length === 0 ? (
@@ -969,7 +1039,7 @@ function CampaignsPageContent() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            {compareRows.length > 1 && (
+            {canManage && compareRows.length > 1 && (
               <CampaignCompareChart
                 compact
                 campaigns={compareRows}
@@ -1016,6 +1086,11 @@ function CampaignsPageContent() {
                           <Percent size={13} strokeWidth={2.25} aria-hidden />
                           Promoção
                         </span>
+                      ) : c.type === 'checkin' ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-primary-50)] px-2.5 py-1 text-[12px] font-semibold text-[var(--color-ink)] ring-1 ring-inset ring-[var(--color-hairline)]">
+                          <QrCode size={13} strokeWidth={2.25} aria-hidden />
+                          Check-in
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-stamps-bg)] px-2.5 py-1 text-[12px] font-semibold text-[var(--color-stamps)] ring-1 ring-inset ring-[var(--color-stamps-ring)]">
                           <Stamp size={13} strokeWidth={2.25} aria-hidden />
@@ -1050,15 +1125,17 @@ function CampaignsPageContent() {
                             ? `Cashback ${c.cashbackPercent ?? 0}% · válido no caixa`
                             : c.type === 'promo'
                               ? promoHint(c)
+                              : c.type === 'checkin'
+                                ? `A cada ${c.stampsNeeded ?? 1} check-in${c.stampsNeeded === 1 ? '' : 's'}`
                               : c.redeemMax != null
                                 ? `${c.stampsNeeded} carimbos · ${promoFrequencyHint(c)}`
                                 : `${c.stampsNeeded} carimbos`}
-                      {c.type !== 'promo' && campaignValidityLine(c)
+                      {c.type !== 'promo' && c.type !== 'checkin' && campaignValidityLine(c)
                         ? ` · ${campaignValidityLine(c)}`
                         : ''}
                       {c.rewardTitle ? ` · ${c.rewardTitle}` : ''}
                     </p>
-                    {perfById[c.id] && (
+                    {canManage && perfById[c.id] && (
                       <CampaignPerfStrip
                         type={c.type}
                         perf={perfById[c.id]}
@@ -1077,7 +1154,16 @@ function CampaignsPageContent() {
                       />
                     )}
                     <div className="flex flex-wrap gap-2">
-                    {c.status !== 'archived' && (
+                    {c.type === 'checkin' && c.checkInToken ? (
+                      <Link
+                        href={`/campaigns/cartaz?id=${encodeURIComponent(c.id)}`}
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-[10px] bg-[var(--color-primary-500)] px-3.5 text-[13px] font-semibold text-[var(--color-on-primary)] shadow-[var(--shadow-cta)]"
+                      >
+                        <Printer size={15} strokeWidth={2.4} aria-hidden />
+                        Imprimir cartaz
+                      </Link>
+                    ) : null}
+                    {canManage && c.status !== 'archived' && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1087,7 +1173,7 @@ function CampaignsPageContent() {
                         Editar
                       </button>
                     )}
-                    {c.status !== 'active' && c.status !== 'archived' && (
+                    {canManage && c.status !== 'active' && c.status !== 'archived' && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1097,7 +1183,7 @@ function CampaignsPageContent() {
                         Ativar
                       </button>
                     )}
-                    {c.status === 'active' && (
+                    {canManage && c.status === 'active' && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1107,7 +1193,7 @@ function CampaignsPageContent() {
                         Pausar
                       </button>
                     )}
-                    {c.status !== 'archived' && (
+                    {canManage && c.status !== 'archived' && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1117,14 +1203,16 @@ function CampaignsPageContent() {
                         Arquivar
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => deleteCampaign(c.id, c.name)}
-                      className="min-h-10 rounded-[10px] px-3 text-[13px] font-semibold text-[var(--color-danger)] disabled:opacity-60"
-                    >
-                      Excluir
-                    </button>
+                    {canManage ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => deleteCampaign(c.id, c.name)}
+                        className="min-h-10 rounded-[10px] px-3 text-[13px] font-semibold text-[var(--color-danger)] disabled:opacity-60"
+                      >
+                        Excluir
+                      </button>
+                    ) : null}
                     </div>
                   </div>
                 </div>

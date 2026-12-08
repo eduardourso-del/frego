@@ -85,7 +85,12 @@ export function foldLedgerTx(
 }
 
 function isLoyaltyProgress(c: CampaignWalletEntry) {
-  return c.type === 'stamps' || c.type === 'spend' || c.type === 'visits';
+  return (
+    c.type === 'stamps' ||
+    c.type === 'spend' ||
+    c.type === 'visits' ||
+    c.type === 'checkin'
+  );
 }
 
 function primaryCampaign(
@@ -232,7 +237,7 @@ export async function aggregateCustomerStats(
       businessId,
       businessName,
     });
-    if (!progress) continue;
+    if (!progress || progress.type === 'cashback') continue;
 
     if (!nextReward) {
       nextReward = progress;
