@@ -36,6 +36,51 @@ set +a
 export ESTABLISHMENT_APP_ORIGIN="https://frego.app.br"
 export MAIL_FROM="${MAIL_FROM:-Frego <noreply@frego.app.br>}"
 
+# Local ASAAS_API_* stays the sandbox. Cloud Run gets ASAAS_PROD_* only,
+# and only when that key is the Frego Tecnologia Ltda production account.
+FREGO_ASAAS_CNPJ=70345687000182
+if [[ -z "${ASAAS_PROD_API_KEY:-}" ]]; then
+  echo "ASAAS_PROD_API_KEY is empty in services/api/.env. Cloud Run will not bill." >&2
+  unset ASAAS_API_KEY ASAAS_API_URL ASAAS_WALLET_ID ASAAS_WEBHOOK_TOKEN
+else
+  if [[ -z "${ASAAS_PROD_WEBHOOK_TOKEN:-}" ]]; then
+    echo "ASAAS_PROD_WEBHOOK_TOKEN is empty. Set the token configured on the production webhook." >&2
+    exit 1
+  fi
+  export ASAAS_API_KEY="$ASAAS_PROD_API_KEY"
+  export ASAAS_API_URL="${ASAAS_PROD_API_URL:-https://api.asaas.com/v3}"
+  export ASAAS_WEBHOOK_TOKEN="$ASAAS_PROD_WEBHOOK_TOKEN"
+  if [[ -n "${ASAAS_PROD_WALLET_ID:-}" ]]; then
+    export ASAAS_WALLET_ID="$ASAAS_PROD_WALLET_ID"
+  else
+    unset ASAAS_WALLET_ID
+  fi
+  if [[ "$ASAAS_API_URL" == *sandbox* || "$ASAAS_API_KEY" == *hmlg* ]]; then
+    echo "ASAAS_PROD_API_KEY is a sandbox key. Paste the live key from the Frego Tecnologia Ltda account." >&2
+    exit 1
+  fi
+  export ASAAS_API_URL="https://api.asaas.com/v3"
+  python3 - "$FREGO_ASAAS_CNPJ" <<'PY'
+import json, os, sys, urllib.request
+
+expected = sys.argv[1]
+req = urllib.request.Request(
+    "https://api.asaas.com/v3/myAccount",
+    headers={"access_token": os.environ["ASAAS_API_KEY"], "User-Agent": "frego-billing"},
+)
+with urllib.request.urlopen(req, timeout=20) as res:
+    account = json.load(res)
+digits = "".join(ch for ch in str(account.get("cpfCnpj") or "") if ch.isdigit())
+name = account.get("name") or account.get("company") or ""
+if digits != expected:
+    raise SystemExit(
+        f"Asaas account {name} ({digits or 'no CNPJ'}) is not Frego Tecnologia Ltda ({expected})."
+    )
+print(f"Asaas account confirmed: {name}")
+PY
+  ASAAS_BILLING=1
+fi
+
 TAG="${1:-$(date +%Y%m%d-%H%M%S)}"
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/voltei/api:${TAG}"
 QUEUE=frego-earn-notify
@@ -107,6 +152,10 @@ for key in (
     "MAIL_FROM",
     "ESTABLISHMENT_APP_ORIGIN",
     "GOOGLE_GEOCODING_API_KEY",
+    "ASAAS_API_URL",
+    "ASAAS_API_KEY",
+    "ASAAS_WALLET_ID",
+    "ASAAS_WEBHOOK_TOKEN",
 ):
     value = os.environ.get(key, "").strip()
     if value:
@@ -165,6 +214,66 @@ if [[ -n "${REMINDER_SECRET:-}" ]]; then
   fi
 else
   echo "Skipping earn-notify scheduler (REMINDER_SECRET unset)"
+fi
+
+if [[ "${ASAAS_BILLING:-0}" == 1 ]]; then
+  echo "==> Asaas webhook"
+  python3 - "$URL" <<'PY'
+import json, os, sys, urllib.error, urllib.request
+
+base = "https://api.asaas.com/v3"
+webhook_url = sys.argv[1].rstrip("/") + "/webhooks/asaas"
+token = os.environ["ASAAS_WEBHOOK_TOKEN"]
+key = os.environ["ASAAS_API_KEY"]
+body = {
+    "name": "Frego planos",
+    "url": webhook_url,
+    "email": "contato@frego.app.br",
+    "enabled": True,
+    "interrupted": False,
+    "apiVersion": 3,
+    "authToken": token,
+    "sendType": "SEQUENTIALLY",
+    "events": ["PAYMENT_CONFIRMED", "PAYMENT_RECEIVED", "PAYMENT_OVERDUE"],
+}
+
+def call(method, path, payload=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(
+        base + path,
+        data=data,
+        method=method,
+        headers={
+            "access_token": key,
+            "Content-Type": "application/json",
+            "User-Agent": "frego-billing",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            raw = res.read().decode()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", "replace")[:500]
+        raise SystemExit(f"Asaas webhook {method} {path} failed: {err.code} {detail}")
+
+listed = call("GET", "/webhooks")
+items = listed.get("data") or []
+match = next(
+    (
+        item
+        for item in items
+        if item.get("url") == webhook_url or item.get("name") == "Frego planos"
+    ),
+    None,
+)
+if match:
+    call("PUT", f"/webhooks/{match['id']}", body)
+    print(f"Asaas webhook updated: {webhook_url}")
+else:
+    created = call("POST", "/webhooks", body)
+    print(f"Asaas webhook created: {created.get('id')} -> {webhook_url}")
+PY
 fi
 
 echo ""

@@ -1,6 +1,7 @@
 /**
  * Asaas charges the Estabelecimento. Frego stores customer and subscription ids, not the card.
  * ASAAS_API_KEY is required. ASAAS_API_URL defaults to the sandbox.
+ * Deploy maps ASAAS_PROD_* onto these names and checks the Frego Tecnologia Ltda CNPJ.
  */
 
 const DEFAULT_URL = 'https://api-sandbox.asaas.com/v3';
@@ -58,36 +59,64 @@ async function asaas<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
+export function asaasHttpStatus(err: unknown): number | undefined {
+  if (typeof err !== 'object' || !err || !('status' in err)) return undefined;
+  const status = (err as { status: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+/**
+ * The stored id can belong to a previous Asaas account. A 404 means it is not
+ * on this account, so the customer is opened here instead.
+ */
 export async function asaasEnsureCustomer(input: {
   customerId: string | null;
   name: string;
   cpfCnpj: string | null;
   email: string | null;
   externalReference: string;
-}): Promise<string> {
+}): Promise<{ id: string; replaced: boolean }> {
+  const profile = {
+    name: input.name,
+    cpfCnpj: input.cpfCnpj ?? undefined,
+    email: input.email ?? undefined,
+  };
   if (input.customerId) {
+    try {
+      if (input.cpfCnpj) {
+        await asaas(`/customers/${input.customerId}`, {
+          method: 'POST',
+          body: JSON.stringify(profile),
+        });
+      }
+      return { id: input.customerId, replaced: false };
+    } catch (err) {
+      if (asaasHttpStatus(err) !== 404) throw err;
+    }
+  }
+
+  const listed = await asaas<AsaasList<{ id: string }>>(
+    `/customers?externalReference=${encodeURIComponent(input.externalReference)}&limit=1`,
+  );
+  const existing = listed.data?.[0]?.id;
+  if (existing) {
     if (input.cpfCnpj) {
-      await asaas(`/customers/${input.customerId}`, {
+      await asaas(`/customers/${existing}`, {
         method: 'POST',
-        body: JSON.stringify({
-          name: input.name,
-          cpfCnpj: input.cpfCnpj,
-          email: input.email ?? undefined,
-        }),
+        body: JSON.stringify(profile),
       });
     }
-    return input.customerId;
+    return { id: existing, replaced: existing !== input.customerId };
   }
+
   const created = await asaas<{ id: string }>('/customers', {
     method: 'POST',
     body: JSON.stringify({
-      name: input.name,
-      cpfCnpj: input.cpfCnpj ?? undefined,
-      email: input.email ?? undefined,
+      ...profile,
       externalReference: input.externalReference,
     }),
   });
-  return created.id;
+  return { id: created.id, replaced: Boolean(input.customerId) };
 }
 
 export async function asaasCreateSubscription(input: {

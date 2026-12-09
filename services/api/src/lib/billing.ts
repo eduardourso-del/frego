@@ -11,6 +11,7 @@ import {
   asaasCustomerPayments,
   asaasDeleteSubscription,
   asaasEnsureCustomer,
+  asaasHttpStatus,
   asaasSubscriptionPayments,
   asaasUpdateSubscription,
   type AsaasBillingType,
@@ -334,7 +335,6 @@ export async function changePlan(input: {
   const paidNow = effectivePaidTier(snapshotFrom(loaded.business.status, account, now));
   const periodOpen = Boolean(account.periodEndsAt && account.periodEndsAt > now);
   const hasPaidPeriod = Boolean(paidNow) && periodOpen;
-  const billed = Boolean(account.asaasSubscriptionId) && Boolean(paidNow);
 
   if (hasPaidPeriod && input.tier === paidNow) {
     await prisma.billingAccount.update({
@@ -374,15 +374,19 @@ export async function changePlan(input: {
   });
 
   try {
-    const customerId = await asaasEnsureCustomer({
+    const customer = await asaasEnsureCustomer({
       customerId: account.asaasCustomerId,
       name: loaded.business.name,
       cpfCnpj: loaded.business.cnpj,
       email: input.ownerEmail ?? owner?.email ?? null,
       externalReference: input.businessId,
     });
+    const customerId = customer.id;
+    // A customer from another Asaas account has no subscription on this one.
+    const subscriptionOnThisAccount = customer.replaced ? null : account.asaasSubscriptionId;
+    const billedHere = Boolean(subscriptionOnThisAccount) && Boolean(paidNow);
 
-    if (billed && paidNow && PLAN_RANK[input.tier] > PLAN_RANK[paidNow]) {
+    if (billedHere && paidNow && PLAN_RANK[input.tier] > PLAN_RANK[paidNow]) {
       const diff = upgradeDifferenceCents(paidNow, input.tier);
       const payment = await asaasCreatePayment({
         customer: customerId,
@@ -410,23 +414,28 @@ export async function changePlan(input: {
       };
     }
 
-    let subscriptionId = account.asaasSubscriptionId;
+    const subscriptionInput = {
+      customer: customerId,
+      billingType: input.billingType,
+      value: reais(PLAN_PRICE_CENTS[input.tier]),
+      nextDueDate: ymdSaoPaulo(now),
+      description: `Frego ${planName(input.tier)}`,
+      externalReference: `plan:${input.businessId}`,
+    };
+    let subscriptionId = subscriptionOnThisAccount;
     if (!subscriptionId) {
-      const created = await asaasCreateSubscription({
-        customer: customerId,
-        billingType: input.billingType,
-        value: reais(PLAN_PRICE_CENTS[input.tier]),
-        nextDueDate: ymdSaoPaulo(now),
-        description: `Frego ${planName(input.tier)}`,
-        externalReference: `plan:${input.businessId}`,
-      });
-      subscriptionId = created.id;
+      subscriptionId = (await asaasCreateSubscription(subscriptionInput)).id;
     } else {
-      await asaasUpdateSubscription(subscriptionId, {
-        value: reais(PLAN_PRICE_CENTS[input.tier]),
-        billingType: input.billingType,
-        updatePendingPayments: true,
-      });
+      try {
+        await asaasUpdateSubscription(subscriptionId, {
+          value: subscriptionInput.value,
+          billingType: input.billingType,
+          updatePendingPayments: true,
+        });
+      } catch (err) {
+        if (asaasHttpStatus(err) !== 404) throw err;
+        subscriptionId = (await asaasCreateSubscription(subscriptionInput)).id;
+      }
     }
 
     await prisma.billingAccount.update({
