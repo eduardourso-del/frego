@@ -31,7 +31,25 @@ export type AdminCampaign = {
   audienceName: string | null;
   earns30d: number;
   redeems30d: number;
+  checkIns30d: number;
 };
+
+export function campaignMovementLine(campaign: {
+  type: string;
+  earns30d: number;
+  redeems30d: number;
+  checkIns30d: number;
+}) {
+  const checkIns = `${campaign.checkIns30d} ${
+    campaign.checkIns30d === 1 ? 'check-in' : 'check-ins'
+  }`;
+  if (campaign.type === 'checkin') {
+    return `${checkIns} · ${campaign.redeems30d} resgates · 30 dias`;
+  }
+  const base = `${campaign.earns30d} acúmulos · ${campaign.redeems30d} resgates`;
+  if (campaign.checkIns30d > 0) return `${base} · ${checkIns} · 30 dias`;
+  return `${base} · 30 dias`;
+}
 
 type AudienceOption = { id: string; name: string };
 
@@ -271,8 +289,7 @@ export function CampaignEditor({
             Campanha
           </p>
           <p className="mt-1 text-[13px] text-[var(--color-neutral-500)]">
-            {campaign.earns30d} acúmulos · {campaign.redeems30d} resgates · 30
-            dias
+            {campaignMovementLine(campaign)}
           </p>
         </div>
         <button

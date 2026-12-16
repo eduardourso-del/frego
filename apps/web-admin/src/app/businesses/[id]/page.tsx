@@ -10,6 +10,7 @@ import { BusinessCustomers } from '@/components/business-customers';
 import { BusinessTypePicker } from '@/components/business-type-picker';
 import {
   CampaignEditor,
+  campaignMovementLine,
   type AdminCampaign,
 } from '@/components/campaign-editor';
 import { DeleteBusinessDialog } from '@/components/delete-business-dialog';
@@ -53,6 +54,7 @@ type Detail = {
     cashbackExpireDays: number | null;
     expiryNoticeEnabled: boolean;
     expiryNoticeDays: number;
+    timeZone: string;
     createdAt: string;
     updatedAt: string;
   };
@@ -87,6 +89,7 @@ type Detail = {
     activeCampaigns: number;
     earns30d: number;
     redeems30d: number;
+    checkIns30d: number;
     spendCents30d: number;
     lastActivityAt: string | null;
   };
@@ -112,6 +115,18 @@ const REDEEM_PERIOD_LABEL: Record<string, string> = {
   year: 'por ano',
   campaign: 'na campanha',
 };
+
+function formatActivity(iso: string | null, timeZone: string) {
+  if (!iso) return 'Sem movimento';
+  return new Date(iso).toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone,
+  });
+}
 
 function formatDay(ymd: string) {
   const [year, month, day] = ymd.split('-');
@@ -605,6 +620,10 @@ export default function BusinessDetailPage() {
                 value: String(detail.stats.redeems30d),
               },
               {
+                label: 'Check-ins · 30 dias',
+                value: String(detail.stats.checkIns30d),
+              },
+              {
                 label: 'Compras · 30 dias',
                 value: (detail.stats.spendCents30d / 100).toLocaleString(
                   'pt-BR',
@@ -613,17 +632,10 @@ export default function BusinessDetailPage() {
               },
               {
                 label: 'Última atividade',
-                value: detail.stats.lastActivityAt
-                  ? new Date(detail.stats.lastActivityAt).toLocaleString(
-                      'pt-BR',
-                      {
-                        day: '2-digit',
-                        month: 'short',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      },
-                    )
-                  : 'Sem movimento',
+                value: formatActivity(
+                  detail.stats.lastActivityAt,
+                  detail.business.timeZone,
+                ),
               },
             ].map((kpi) => {
               const card = (
@@ -651,7 +663,11 @@ export default function BusinessDetailPage() {
             })}
           </div>
 
-          <BusinessCustomers key={id} businessId={id} />
+          <BusinessCustomers
+            key={id}
+            businessId={id}
+            timeZone={detail.business.timeZone}
+          />
           </div>
           )}
 
@@ -730,8 +746,7 @@ export default function BusinessDetailPage() {
                       )}
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                         <p className="text-[13px] tabular-nums text-[var(--color-neutral-700)]">
-                          {campaign.earns30d} acúmulos · {campaign.redeems30d}{' '}
-                          resgates · 30 dias
+                          {campaignMovementLine(campaign)}
                         </p>
                         <button
                           type="button"

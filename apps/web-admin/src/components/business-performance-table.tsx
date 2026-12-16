@@ -13,9 +13,11 @@ export type BusinessPerformanceRow = {
   customers: number;
   campaigns: number;
   activeCampaigns: number;
+  timeZone: string;
   performance: {
     earns: number;
     redeems: number;
+    checkIns: number;
     spendCents: number;
     lastActivityAt: string | null;
   };
@@ -28,14 +30,20 @@ function formatBrl(cents: number) {
   });
 }
 
-function formatWhen(iso: string | null) {
+function formatWhen(iso: string | null, timeZone: string) {
   if (!iso) return 'Sem movimento';
   return new Date(iso).toLocaleString('pt-BR', {
     day: '2-digit',
     month: 'short',
+    year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone,
   });
+}
+
+function checkInLabel(count: number) {
+  return `${count} ${count === 1 ? 'check-in' : 'check-ins'}`;
 }
 
 export function BusinessPerformanceTable({
@@ -49,7 +57,7 @@ export function BusinessPerformanceTable({
 }) {
   return (
     <div className="overflow-x-auto rounded-[16px] border border-[var(--color-hairline)] bg-[var(--color-card)] shadow-[var(--shadow-card)]">
-      <table className="w-full min-w-[920px] border-collapse text-left text-[14px]">
+      <table className="w-full min-w-[1080px] border-collapse text-left text-[14px]">
         <thead>
           <tr className="border-b border-[var(--color-hairline)] text-[12px] font-semibold uppercase tracking-[0.04em] text-[var(--color-neutral-400)]">
             <th className="px-4 py-3 font-semibold">Estabelecimento</th>
@@ -119,10 +127,12 @@ export function BusinessPerformanceTable({
                 <span className="text-[var(--color-neutral-400)]"> · </span>
                 {b.performance.redeems} resgates
                 <span className="text-[var(--color-neutral-400)]"> · </span>
+                {checkInLabel(b.performance.checkIns)}
+                <span className="text-[var(--color-neutral-400)]"> · </span>
                 {formatBrl(b.performance.spendCents)}
               </td>
               <td className="px-4 py-3 text-[13px] text-[var(--color-neutral-500)]">
-                {formatWhen(b.performance.lastActivityAt)}
+                {formatWhen(b.performance.lastActivityAt, b.timeZone)}
               </td>
               <td className="px-4 py-3">
                 <div className="flex justify-end gap-2">

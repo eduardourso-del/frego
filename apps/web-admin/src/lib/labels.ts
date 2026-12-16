@@ -31,6 +31,7 @@ export const CAMPAIGN_TYPE_LABEL: Record<string, string> = {
   birthday: 'Aniversário',
   cashback: 'Cashback',
   promo: 'Promoção',
+  checkin: 'Check-in',
 };
 
 export const CAMPAIGN_STATUS_LABEL: Record<string, string> = {

@@ -37,7 +37,7 @@ function displayPhone(e164: string) {
   return e164;
 }
 
-function formatWhen(iso: string | null) {
+function formatWhen(iso: string | null, timeZone: string) {
   if (!iso) return 'Sem visita';
   return new Date(iso).toLocaleString('pt-BR', {
     day: '2-digit',
@@ -45,6 +45,7 @@ function formatWhen(iso: string | null) {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone,
   });
 }
 
@@ -82,7 +83,13 @@ function defaultDir(key: SortKey): SortDir {
   return key === 'name' || key === 'phone' ? 'asc' : 'desc';
 }
 
-export function BusinessCustomers({ businessId }: { businessId: string }) {
+export function BusinessCustomers({
+  businessId,
+  timeZone,
+}: {
+  businessId: string;
+  timeZone: string;
+}) {
   const { getToken, ready } = useAuth();
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
@@ -294,10 +301,10 @@ export function BusinessCustomers({ businessId }: { businessId: string }) {
                     {formatBrl(customer.stats.spendCents)}
                   </td>
                   <td className="px-5 py-3 whitespace-nowrap text-[var(--color-neutral-700)]">
-                    {formatWhen(customer.stats.lastVisitAt)}
+                    {formatWhen(customer.stats.lastVisitAt, timeZone)}
                   </td>
                   <td className="px-5 py-3 whitespace-nowrap text-[var(--color-neutral-700)]">
-                    {formatWhen(customer.associatedAt)}
+                    {formatWhen(customer.associatedAt, timeZone)}
                   </td>
                 </tr>
               ))}

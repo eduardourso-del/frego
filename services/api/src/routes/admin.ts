@@ -6,6 +6,7 @@ import { normalizeCnpj } from '../lib/cnpj.js';
 import { foldLedgerTx } from '../lib/customer-stats.js';
 import { shouldOmitFromLedger } from '../lib/ledger-meta.js';
 import { civilYmd } from '../lib/promo.js';
+import { DEFAULT_FUSO } from '../lib/br-fuso.js';
 import { loadTagsByMembershipIds } from '../lib/tags.js';
 import { closeToldExpiryNotices } from '../lib/notify/close-told-expiry.js';
 import { storeLocationPoint } from '../lib/geocode.js';
@@ -121,11 +122,43 @@ type WindowActivity = {
   earns: number;
   redeems: number;
   spendCents: number;
+  checkIns: number;
 };
 
 function emptyActivity(): WindowActivity {
-  return { earns: 0, redeems: 0, spendCents: 0 };
+  return { earns: 0, redeems: 0, spendCents: 0, checkIns: 0 };
 }
+
+function businessZone(timeZone: string | null | undefined) {
+  return timeZone && timeZone.length > 0 ? timeZone : DEFAULT_FUSO;
+}
+
+function isoOf(value: Date | string | null | undefined) {
+  if (value == null) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
+function laterIso(current: string | undefined, next: string | null) {
+  if (!next) return current;
+  if (!current || next > current) return next;
+  return current;
+}
+
+/**
+ * Ledger rows that count toward visits, spend, and last activity.
+ * Mirrors shouldOmitFromLedger. Missing keys are unknown in SQL, so coalesce to false.
+ */
+const keptTxSql = Prisma.sql`(
+  t.id IS NOT NULL
+  AND NOT COALESCE(
+    (jsonb_typeof(t.metadata->'reversedAt') = 'string' AND length(t.metadata->>'reversedAt') > 0)
+    OR (jsonb_typeof(t.metadata->'reversalOf') = 'string' AND length(t.metadata->>'reversalOf') > 0)
+    OR (jsonb_typeof(t.metadata->'reversalOf') = 'array' AND jsonb_array_length(t.metadata->'reversalOf') > 0),
+    false
+  )
+)`;
 
 function activitySince() {
   return new Date(Date.now() - ACTIVITY_WINDOW_MS);
@@ -134,12 +167,23 @@ function activitySince() {
 async function windowActivityByBusiness(businessIds: string[], since: Date) {
   const map = new Map<string, WindowActivity>();
   if (businessIds.length === 0) return map;
-  const rows = await prisma.transaction.groupBy({
-    by: ['businessId', 'type'],
-    where: { businessId: { in: businessIds }, createdAt: { gte: since } },
-    _count: { _all: true },
-    _sum: { amountCents: true },
-  });
+  const [rows, checkIns] = await Promise.all([
+    prisma.transaction.groupBy({
+      by: ['businessId', 'type'],
+      where: { businessId: { in: businessIds }, createdAt: { gte: since } },
+      _count: { _all: true },
+      _sum: { amountCents: true },
+    }),
+    prisma.checkIn.groupBy({
+      by: ['businessId'],
+      where: {
+        businessId: { in: businessIds },
+        status: { not: 'removed' },
+        createdAt: { gte: since },
+      },
+      _count: { _all: true },
+    }),
+  ]);
   for (const row of rows) {
     const current = map.get(row.businessId) ?? emptyActivity();
     if (row.type === 'stamp') {
@@ -150,21 +194,42 @@ async function windowActivityByBusiness(businessIds: string[], since: Date) {
     }
     map.set(row.businessId, current);
   }
+  for (const row of checkIns) {
+    const current = map.get(row.businessId) ?? emptyActivity();
+    current.checkIns += row._count._all;
+    map.set(row.businessId, current);
+  }
   return map;
 }
 
 async function lastActivityByBusiness(businessIds: string[]) {
   const map = new Map<string, string>();
   if (businessIds.length === 0) return map;
-  const rows = await prisma.transaction.groupBy({
-    by: ['businessId'],
-    where: { businessId: { in: businessIds } },
-    _max: { createdAt: true },
-  });
-  for (const row of rows) {
-    if (row._max.createdAt) {
-      map.set(row.businessId, row._max.createdAt.toISOString());
-    }
+  const [txRows, checkInRows] = await Promise.all([
+    prisma.$queryRaw<{ businessId: string; lastAt: Date | null }[]>`
+      SELECT t.business_id AS "businessId",
+             MAX(t.created_at AT TIME ZONE 'UTC') AS "lastAt"
+      FROM transactions t
+      WHERE t.business_id IN (${Prisma.join(businessIds)})
+        AND ${keptTxSql}
+      GROUP BY t.business_id
+    `,
+    prisma.checkIn.groupBy({
+      by: ['businessId'],
+      where: {
+        businessId: { in: businessIds },
+        status: { not: 'removed' },
+      },
+      _max: { createdAt: true },
+    }),
+  ]);
+  for (const row of txRows) {
+    const next = laterIso(map.get(row.businessId), isoOf(row.lastAt));
+    if (next) map.set(row.businessId, next);
+  }
+  for (const row of checkInRows) {
+    const next = laterIso(map.get(row.businessId), isoOf(row._max.createdAt));
+    if (next) map.set(row.businessId, next);
   }
   return map;
 }
@@ -258,7 +323,7 @@ async function loadBusinessDetail(id: string) {
   if (!business) return null;
 
   const since = activitySince();
-  const [customers, campaignCount, activeCampaigns, activityByBusiness, lastByBusiness, campaignRows] =
+  const [customers, campaignCount, activeCampaigns, activityByBusiness, lastByBusiness, campaignRows, campaignCheckIns] =
     await Promise.all([
       prisma.membership.count({
         where: { businessId: id, customer: { deletedAt: null } },
@@ -276,6 +341,15 @@ async function loadBusinessDetail(id: string) {
         },
         _count: { _all: true },
       }),
+      prisma.checkIn.groupBy({
+        by: ['campaignId'],
+        where: {
+          businessId: id,
+          status: { not: 'removed' },
+          createdAt: { gte: since },
+        },
+        _count: { _all: true },
+      }),
     ]);
   const activity = activityByBusiness.get(id) ?? emptyActivity();
   const campaignActivity = new Map<string, WindowActivity>();
@@ -284,6 +358,11 @@ async function loadBusinessDetail(id: string) {
     const current = campaignActivity.get(row.campaignId) ?? emptyActivity();
     if (row.type === 'stamp') current.earns += row._count._all;
     else if (row.type === 'redeem') current.redeems += row._count._all;
+    campaignActivity.set(row.campaignId, current);
+  }
+  for (const row of campaignCheckIns) {
+    const current = campaignActivity.get(row.campaignId) ?? emptyActivity();
+    current.checkIns += row._count._all;
     campaignActivity.set(row.campaignId, current);
   }
 
@@ -311,6 +390,7 @@ async function loadBusinessDetail(id: string) {
       cashbackExpireDays: business.cashbackExpireDays,
       expiryNoticeEnabled: business.expiryNoticeEnabled,
       expiryNoticeDays: business.expiryNoticeDays,
+      timeZone: businessZone(business.timeZone),
       createdAt: business.createdAt.toISOString(),
       updatedAt: business.updatedAt.toISOString(),
     },
@@ -361,6 +441,7 @@ async function loadBusinessDetail(id: string) {
           audienceName: campaign.audienceSegment?.name ?? null,
           earns30d: performance.earns,
           redeems30d: performance.redeems,
+          checkIns30d: performance.checkIns,
         };
       }),
     stats: {
@@ -369,6 +450,7 @@ async function loadBusinessDetail(id: string) {
       activeCampaigns,
       earns30d: activity.earns,
       redeems30d: activity.redeems,
+      checkIns30d: activity.checkIns,
       spendCents30d: activity.spendCents,
       lastActivityAt: lastByBusiness.get(id) ?? null,
     },
@@ -428,28 +510,42 @@ function customerSearchSql(rawQ: string): Prisma.Sql {
   return Prisma.sql`(${name} OR ${phone})`;
 }
 
-/**
- * Ledger rows that count toward visits, spend, and last visit.
- * Mirrors shouldOmitFromLedger. Missing keys are unknown in SQL, so coalesce to false.
- */
-const keptTxSql = Prisma.sql`(
-  t.id IS NOT NULL
-  AND NOT COALESCE(
-    (jsonb_typeof(t.metadata->'reversedAt') = 'string' AND length(t.metadata->>'reversedAt') > 0)
-    OR (jsonb_typeof(t.metadata->'reversalOf') = 'string' AND length(t.metadata->>'reversalOf') > 0)
-    OR (jsonb_typeof(t.metadata->'reversalOf') = 'array' AND jsonb_array_length(t.metadata->'reversalOf') > 0),
-    false
-  )
-)`;
-
 function statOrderSql(sort: 'visits' | 'spend' | 'lastVisit'): Prisma.Sql {
   if (sort === 'visits') {
-    return Prisma.sql`COUNT(DISTINCT CASE WHEN ${keptTxSql} THEN to_char(t.created_at, 'YYYY-MM-DD') END)`;
+    return Prisma.sql`(
+      SELECT COUNT(*) FROM (
+        SELECT to_char(tx.created_at, 'YYYY-MM-DD') AS day
+        FROM transactions tx
+        WHERE tx.membership_id = m.id
+          AND tx.business_id = m.business_id
+          AND NOT COALESCE(
+            (jsonb_typeof(tx.metadata->'reversedAt') = 'string' AND length(tx.metadata->>'reversedAt') > 0)
+            OR (jsonb_typeof(tx.metadata->'reversalOf') = 'string' AND length(tx.metadata->>'reversalOf') > 0)
+            OR (jsonb_typeof(tx.metadata->'reversalOf') = 'array' AND jsonb_array_length(tx.metadata->'reversalOf') > 0),
+            false
+          )
+        UNION
+        SELECT ci.civil_date
+        FROM check_ins ci
+        WHERE ci.membership_id = m.id
+          AND ci.business_id = m.business_id
+          AND ci.status::text <> 'removed'
+      ) days
+    )`;
   }
   if (sort === 'spend') {
     return Prisma.sql`COALESCE(SUM(CASE WHEN ${keptTxSql} AND t.unit_kind IS DISTINCT FROM 'cashback_cents' AND t.type::text <> 'redeem' AND COALESCE(t.amount_cents, 0) <> 0 THEN t.amount_cents ELSE 0 END), 0)`;
   }
-  return Prisma.sql`MAX(CASE WHEN ${keptTxSql} THEN t.created_at END)`;
+  return Prisma.sql`GREATEST(
+    MAX(CASE WHEN ${keptTxSql} THEN t.created_at END),
+    (
+      SELECT MAX(ci.created_at)
+      FROM check_ins ci
+      WHERE ci.membership_id = m.id
+        AND ci.business_id = m.business_id
+        AND ci.status::text <> 'removed'
+    )
+  )`;
 }
 
 function isStatSort(
@@ -499,7 +595,7 @@ async function withCustomerStats(
   memberships: Awaited<ReturnType<typeof membershipPageByStats>>,
 ) {
   const membershipIds = memberships.map((m) => m.id);
-  const [transactions, tagsByMembership] = await Promise.all([
+  const [transactions, tagsByMembership, checkIns] = await Promise.all([
     membershipIds.length === 0
       ? Promise.resolve([])
       : prisma.transaction.findMany({
@@ -515,6 +611,16 @@ async function withCustomerStats(
           },
         }),
     loadTagsByMembershipIds(membershipIds),
+    membershipIds.length === 0
+      ? Promise.resolve([])
+      : prisma.checkIn.findMany({
+          where: {
+            businessId,
+            membershipId: { in: membershipIds },
+            status: { not: 'removed' },
+          },
+          select: { membershipId: true, createdAt: true, civilDate: true },
+        }),
   ]);
 
   type Agg = {
@@ -550,6 +656,15 @@ async function withCustomerStats(
     }
     agg.visitDays.add(tx.createdAt.toISOString().slice(0, 10));
     foldLedgerTx(agg, tx);
+  }
+
+  for (const checkIn of checkIns) {
+    const agg = byMember.get(checkIn.membershipId);
+    if (!agg) continue;
+    if (!agg.lastVisitAt || checkIn.createdAt > agg.lastVisitAt) {
+      agg.lastVisitAt = checkIn.createdAt;
+    }
+    agg.visitDays.add(checkIn.civilDate);
   }
 
   return memberships.map((membership) => {
@@ -771,9 +886,11 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
         customers: b._count.memberships,
         campaigns: b._count.campaigns,
         activeCampaigns: activeByBusiness.get(b.id) ?? 0,
+        timeZone: businessZone(b.timeZone),
         performance: {
           earns: activity.earns,
           redeems: activity.redeems,
+          checkIns: activity.checkIns,
           spendCents: activity.spendCents,
           lastActivityAt: lastByBusiness.get(b.id) ?? null,
         },
