@@ -35,20 +35,20 @@ export type AdminCampaign = {
 };
 
 export function campaignMovementLine(campaign: {
-  type: string;
   earns30d: number;
   redeems30d: number;
   checkIns30d: number;
 }) {
-  const checkIns = `${campaign.checkIns30d} ${
-    campaign.checkIns30d === 1 ? 'check-in' : 'check-ins'
-  }`;
-  if (campaign.type === 'checkin') {
-    return `${checkIns} · ${campaign.redeems30d} resgates · 30 dias`;
+  const parts: string[] = [];
+  if (campaign.earns30d > 0) parts.push(`${campaign.earns30d} acúmulos`);
+  if (campaign.redeems30d > 0) parts.push(`${campaign.redeems30d} resgates`);
+  if (campaign.checkIns30d > 0) {
+    parts.push(
+      `${campaign.checkIns30d} ${campaign.checkIns30d === 1 ? 'check-in' : 'check-ins'}`,
+    );
   }
-  const base = `${campaign.earns30d} acúmulos · ${campaign.redeems30d} resgates`;
-  if (campaign.checkIns30d > 0) return `${base} · ${checkIns} · 30 dias`;
-  return `${base} · 30 dias`;
+  if (parts.length === 0) return 'Sem movimento · 30 dias';
+  return `${parts.join(' · ')} · 30 dias`;
 }
 
 type AudienceOption = { id: string; name: string };

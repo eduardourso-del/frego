@@ -611,25 +611,41 @@ export default function BusinessDetailPage() {
                 value: `${detail.stats.activeCampaigns} de ${detail.stats.campaigns}`,
                 onClick: () => setTab('campaigns'),
               },
-              {
-                label: 'Acúmulos · 30 dias',
-                value: String(detail.stats.earns30d),
-              },
-              {
-                label: 'Resgates · 30 dias',
-                value: String(detail.stats.redeems30d),
-              },
-              {
-                label: 'Check-ins · 30 dias',
-                value: String(detail.stats.checkIns30d),
-              },
-              {
-                label: 'Compras · 30 dias',
-                value: (detail.stats.spendCents30d / 100).toLocaleString(
-                  'pt-BR',
-                  { style: 'currency', currency: 'BRL' },
-                ),
-              },
+              ...(detail.stats.earns30d > 0
+                ? [
+                    {
+                      label: 'Acúmulos · 30 dias',
+                      value: String(detail.stats.earns30d),
+                    },
+                  ]
+                : []),
+              ...(detail.stats.redeems30d > 0
+                ? [
+                    {
+                      label: 'Resgates · 30 dias',
+                      value: String(detail.stats.redeems30d),
+                    },
+                  ]
+                : []),
+              ...(detail.stats.checkIns30d > 0
+                ? [
+                    {
+                      label: 'Check-ins · 30 dias',
+                      value: String(detail.stats.checkIns30d),
+                    },
+                  ]
+                : []),
+              ...(detail.stats.spendCents30d > 0
+                ? [
+                    {
+                      label: 'Compras · 30 dias',
+                      value: (detail.stats.spendCents30d / 100).toLocaleString(
+                        'pt-BR',
+                        { style: 'currency', currency: 'BRL' },
+                      ),
+                    },
+                  ]
+                : []),
               {
                 label: 'Última atividade',
                 value: formatActivity(

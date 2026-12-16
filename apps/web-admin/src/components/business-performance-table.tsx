@@ -46,6 +46,20 @@ function checkInLabel(count: number) {
   return `${count} ${count === 1 ? 'check-in' : 'check-ins'}`;
 }
 
+function movementParts(input: {
+  earns: number;
+  redeems: number;
+  checkIns: number;
+  spendCents: number;
+}) {
+  const parts: string[] = [];
+  if (input.earns > 0) parts.push(`${input.earns} acúmulos`);
+  if (input.redeems > 0) parts.push(`${input.redeems} resgates`);
+  if (input.checkIns > 0) parts.push(checkInLabel(input.checkIns));
+  if (input.spendCents > 0) parts.push(formatBrl(input.spendCents));
+  return parts;
+}
+
 export function BusinessPerformanceTable({
   rows,
   busyId,
@@ -123,13 +137,7 @@ export function BusinessPerformanceTable({
                 </span>
               </td>
               <td className="px-4 py-3 text-[13px] text-[var(--color-neutral-700)]">
-                {b.performance.earns} acúmulos
-                <span className="text-[var(--color-neutral-400)]"> · </span>
-                {b.performance.redeems} resgates
-                <span className="text-[var(--color-neutral-400)]"> · </span>
-                {checkInLabel(b.performance.checkIns)}
-                <span className="text-[var(--color-neutral-400)]"> · </span>
-                {formatBrl(b.performance.spendCents)}
+                {movementParts(b.performance).join(' · ') || 'Sem movimento'}
               </td>
               <td className="px-4 py-3 text-[13px] text-[var(--color-neutral-500)]">
                 {formatWhen(b.performance.lastActivityAt, b.timeZone)}
