@@ -5,6 +5,7 @@ import { requirePlatformAuth } from '../plugins/auth.js';
 import { normalizeCnpj } from '../lib/cnpj.js';
 import { foldLedgerTx } from '../lib/customer-stats.js';
 import { shouldOmitFromLedger } from '../lib/ledger-meta.js';
+import { loadCallBriefing } from '../lib/call-briefing.js';
 import { civilYmd } from '../lib/promo.js';
 import { DEFAULT_FUSO } from '../lib/br-fuso.js';
 import { loadTagsByMembershipIds } from '../lib/tags.js';
@@ -45,6 +46,11 @@ const CUSTOMER_SORTS = [
   'lastVisit',
   'associatedAt',
 ] as const;
+
+const briefingQuery = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
 
 const customerListQuery = z.object({
   q: z.string().trim().max(80).optional(),
@@ -921,6 +927,18 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(404).send({ error: 'NOT_FOUND' });
     }
     return detail;
+  });
+
+  app.get('/admin/businesses/:id/briefing', async (request, reply) => {
+    requirePlatformAuth(request);
+    const { id } = request.params as { id: string };
+    const query = briefingQuery.parse(request.query);
+    const briefing = await loadCallBriefing(id, query);
+    if (!briefing) return reply.code(404).send({ error: 'NOT_FOUND' });
+    if ('error' in briefing) {
+      return reply.code(400).send({ error: briefing.error });
+    }
+    return { briefing };
   });
 
   app.patch(

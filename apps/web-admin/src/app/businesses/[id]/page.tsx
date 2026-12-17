@@ -508,6 +508,12 @@ export default function BusinessDetailPage() {
               </p>
             </div>
             <div className="flex gap-2">
+              <Link
+                href={`/businesses/${id}/relatorio`}
+                className="inline-flex min-h-10 items-center rounded-[10px] bg-[var(--color-primary-500)] px-4 text-[14px] font-semibold text-white"
+              >
+                Relatório da conversa
+              </Link>
               {detail.business.status === 'pending' && (
                 <>
                   <button

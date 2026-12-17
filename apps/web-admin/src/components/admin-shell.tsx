@@ -35,7 +35,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen">
       <aside
-        className="hidden w-[236px] shrink-0 flex-col px-4 py-6 md:flex"
+        className="hidden w-[236px] shrink-0 flex-col px-4 py-6 print:hidden md:flex"
         style={{
           background: 'var(--color-primary-800)',
           color: 'var(--color-card)',
@@ -79,7 +79,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </button>
         </div>
       </aside>
-      <main className="flex-1 px-6 py-8 md:px-10">{children}</main>
+      <main className="flex-1 px-6 py-8 print:px-0 print:py-0 md:px-10">{children}</main>
     </div>
   );
 }
