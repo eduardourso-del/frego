@@ -6,14 +6,39 @@ import { useParams } from 'next/navigation';
 import { AdminShell } from '@/components/admin-shell';
 import { useAuth } from '@/lib/auth-context';
 import { API_URL } from '@/lib/api';
-import {
-  CAMPAIGN_STATUS_LABEL,
-  CAMPAIGN_TYPE_LABEL,
-} from '@/lib/labels';
+import { CAMPAIGN_STATUS_LABEL } from '@/lib/labels';
+
+type Campaign = {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  rewardTitle: string | null;
+  stampsNeeded: number | null;
+  pointsPerReal: number | null;
+  cashbackPercent: number | null;
+  cartela: boolean;
+  startsOn: string | null;
+  endsOn: string | null;
+  activatedOn: string | null;
+  earns: number;
+  earnPeople: number;
+  redeems: number;
+  redeemPeople: number;
+  delivered: number;
+  checkIns: number;
+  checkInPeople: number;
+};
 
 type Briefing = {
   business: { id: string; name: string; timeZone: string };
-  period: { from: string; to: string; days: number };
+  period: {
+    from: string;
+    to: string;
+    days: number;
+    firstCycle: boolean;
+    endsToday: boolean;
+  };
   customers: {
     total: number;
     withApp: number;
@@ -31,30 +56,23 @@ type Briefing = {
       eightPlus: number;
     };
   };
-  campaigns: Array<{
-    id: string;
-    name: string;
-    type: string;
-    status: string;
-    rewardTitle: string | null;
-    stampsNeeded: number | null;
-    pointsPerReal: number | null;
-    cashbackPercent: number | null;
-    earns: number;
-    earnPeople: number;
-    redeems: number;
-    redeemPeople: number;
+  campaigns: Campaign[];
+  redeems: {
+    count: number;
+    people: number;
     delivered: number;
-    checkIns: number;
-    checkInPeople: number;
-  }>;
-  redeems: { count: number; people: number; delivered: number };
+    loose: Array<{ date: string; amountCents: number | null; delivered: boolean }>;
+  };
   returns: { customers: number; ratePct: number };
   revenue: {
     earnCents: number;
     purchases: number;
     purchasePeople: number;
     ticketCents: number;
+    pointsCents: number;
+    pointsPurchases: number;
+    pointsPeople: number;
+    pointsStartedOn: string | null;
     redeemCents: number;
     redeemPurchases: number;
     cashbackEarnedCents: number;
@@ -63,6 +81,8 @@ type Briefing = {
   checkIns: { count: number; people: number };
   hub: {
     activeDays: number;
+    posts: number;
+    weekdays: number;
     whatsappConnected: boolean;
     weeks: Array<{
       weekStart: string;
@@ -74,16 +94,82 @@ type Briefing = {
   };
 };
 
-function formatDay(ymd: string) {
+const MONTHS = [
+  'janeiro',
+  'fevereiro',
+  'março',
+  'abril',
+  'maio',
+  'junho',
+  'julho',
+  'agosto',
+  'setembro',
+  'outubro',
+  'novembro',
+  'dezembro',
+];
+
+function formatDay(ymd: string, withYear = false) {
   const [year, month, day] = ymd.split('-');
   if (!year || !month || !day) return ymd;
-  return `${Number(day)} ${['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][Number(month) - 1]} ${year}`;
+  const body = `${Number(day)} de ${MONTHS[Number(month) - 1]}`;
+  return withYear ? `${body} de ${year}` : body;
+}
+
+function formatShort(ymd: string) {
+  const [, month, day] = ymd.split('-');
+  if (!month || !day) return ymd;
+  const short = [
+    'jan',
+    'fev',
+    'mar',
+    'abr',
+    'mai',
+    'jun',
+    'jul',
+    'ago',
+    'set',
+    'out',
+    'nov',
+    'dez',
+  ];
+  return `${Number(day)} ${short[Number(month) - 1]}`;
+}
+
+function formatSpan(from: string, to: string) {
+  const [fromYear, fromMonth, fromDay] = from.split('-').map(Number);
+  const [toYear, toMonth, toDay] = to.split('-').map(Number);
+  if (!fromYear || !fromMonth || !fromDay || !toYear || !toMonth || !toDay) {
+    return `${formatDay(from, true)} a ${formatDay(to, true)}`;
+  }
+  if (fromYear === toYear && fromMonth === toMonth) {
+    return `${fromDay} a ${toDay} de ${MONTHS[fromMonth - 1]}`;
+  }
+  if (fromYear === toYear) {
+    return `${fromDay} de ${MONTHS[fromMonth - 1]} a ${toDay} de ${MONTHS[toMonth - 1]}`;
+  }
+  return `${formatDay(from, true)} a ${formatDay(to, true)}`;
+}
+
+function addDays(ymd: string, days: number) {
+  const [year, month, day] = ymd.split('-').map(Number);
+  if (!year || !month || !day) return ymd;
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
 function formatBrl(cents: number) {
   return (cents / 100).toLocaleString('pt-BR', {
     style: 'currency',
     currency: 'BRL',
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function formatReais(cents: number) {
+  return (cents / 100).toLocaleString('pt-BR', {
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
   });
 }
 
@@ -91,20 +177,113 @@ function formatCount(value: number) {
   return value.toLocaleString('pt-BR');
 }
 
-function campaignGoal(campaign: Briefing['campaigns'][number]) {
+function joinPt(parts: string[]) {
+  if (parts.length <= 1) return parts[0] ?? '';
+  return `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`;
+}
+
+function presentationMonth(timeZone: string) {
+  return new Intl.DateTimeFormat('pt-BR', { timeZone, month: 'long' })
+    .format(new Date())
+    .toLocaleUpperCase('pt-BR');
+}
+
+function dayPart(timeZone: string) {
+  const hour = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: 'numeric',
+      hourCycle: 'h23',
+    }).format(new Date()),
+  );
+  if (hour < 12) return 'de manhã';
+  if (hour < 18) return 'de tarde';
+  return 'de noite';
+}
+
+function zoneLabel(timeZone: string) {
+  return timeZone === 'America/Sao_Paulo' ? 'Horário de Brasília' : timeZone;
+}
+
+function weekLabel(weekStart: string, from: string, to: string) {
+  const weekEnd = addDays(weekStart, 6);
+  const short = formatShort(weekStart);
+  if (weekStart < from) {
+    return `${short}, a partir do dia ${Number(from.slice(8, 10))}`;
+  }
+  if (weekEnd > to) return `${short}, até dia ${Number(to.slice(8, 10))}`;
+  return short;
+}
+
+function campaignMeta(campaign: Campaign) {
+  if (campaign.type === 'spend' && campaign.stampsNeeded) {
+    return `${formatCount(campaign.stampsNeeded)} pts`;
+  }
   if (campaign.type === 'stamps' && campaign.stampsNeeded) {
-    return `${campaign.stampsNeeded} carimbos`;
-  }
-  if (campaign.type === 'checkin' && campaign.stampsNeeded) {
-    return `${campaign.stampsNeeded} check-ins`;
-  }
-  if (campaign.type === 'spend' && campaign.pointsPerReal) {
-    return `R$ ${campaign.pointsPerReal.toLocaleString('pt-BR')} → 1 ponto`;
+    return campaign.cartela
+      ? `cartela de ${formatCount(campaign.stampsNeeded)}`
+      : `${formatCount(campaign.stampsNeeded)} carimbos`;
   }
   if (campaign.type === 'cashback' && campaign.cashbackPercent != null) {
-    return `${campaign.cashbackPercent}% de cashback`;
+    return `${campaign.cashbackPercent}%`;
+  }
+  if (campaign.type === 'checkin' && campaign.stampsNeeded) {
+    return `${formatCount(campaign.stampsNeeded)} check-ins`;
   }
   return campaign.rewardTitle ?? '—';
+}
+
+function situation(campaign: Campaign, earliest: string | null) {
+  const label = CAMPAIGN_STATUS_LABEL[campaign.status] ?? campaign.status;
+  if (
+    campaign.status === 'active' &&
+    campaign.activatedOn &&
+    earliest &&
+    campaign.activatedOn > earliest
+  ) {
+    return `Ativa desde ${formatShort(campaign.activatedOn)}`;
+  }
+  return label;
+}
+
+function statusWord(status: string) {
+  return (CAMPAIGN_STATUS_LABEL[status] ?? status).toLocaleLowerCase('pt-BR');
+}
+
+function storyName(name: string) {
+  return /^\d/.test(name) ? name : `O ${name}`;
+}
+
+function stampStory(campaign: Campaign) {
+  const goal =
+    campaign.cartela && campaign.stampsNeeded
+      ? `, cartela de ${formatCount(campaign.stampsNeeded)}`
+      : campaign.stampsNeeded
+        ? `, ${formatCount(campaign.stampsNeeded)} carimbos`
+        : '';
+  const range =
+    campaign.startsOn && campaign.endsOn
+      ? ` Rodou de ${formatSpan(campaign.startsOn, campaign.endsOn)}, com `
+      : ' Com ';
+  const prizes =
+    campaign.redeems === 0
+      ? 'Nenhum prêmio foi resgatado.'
+      : campaign.delivered === campaign.redeems
+        ? `Os ${formatCount(campaign.redeems)} prêmios resgatados foram entregues.`
+        : `${formatCount(campaign.delivered)} dos ${formatCount(campaign.redeems)} prêmios resgatados foram entregues.`;
+  return `${storyName(campaign.name)} é carimbo${goal}.${range}${formatCount(campaign.earns)} lançamentos e ${formatCount(campaign.earnPeople)} pessoas. ${prizes} A campanha está ${statusWord(campaign.status)}.`;
+}
+
+function checkInStory(campaign: Campaign) {
+  const goal = campaign.stampsNeeded
+    ? `, meta de ${formatCount(campaign.stampsNeeded)}`
+    : '';
+  return `${storyName(campaign.name)} é check-in${goal}. ${formatCount(campaign.checkIns)} check-ins, de ${formatCount(campaign.checkInPeople)} pessoas. A campanha está ${statusWord(campaign.status)}.`;
+}
+
+function pointsRule(pointsPerReal: number) {
+  if (pointsPerReal === 1) return 'R$ 1 gasto vira 1 ponto';
+  return `R$ 1 gasto vira ${formatCount(pointsPerReal)} pontos`;
 }
 
 export default function CallBriefingPage() {
@@ -154,8 +333,6 @@ export default function CallBriefingPage() {
     event.preventDefault();
     void load({ from, to });
   }
-
-  const visited = briefing?.customers.visited ?? 0;
 
   return (
     <AdminShell>
@@ -218,225 +395,344 @@ export default function CallBriefingPage() {
         <p className="text-[15px] text-[var(--color-neutral-500)]">Gerando…</p>
       )}
 
-      {briefing && (
-        <article className="mx-auto max-w-[760px] text-[15px] leading-relaxed text-[var(--color-ink)]">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--color-neutral-400)]">
-            Relatório da conversa
-          </p>
-          <h1 className="mt-1 text-[32px] font-semibold tracking-[-0.03em]">
-            {briefing.business.name}
-          </h1>
-          <p className="mt-1 text-[14px] text-[var(--color-neutral-500)]">
-            De {formatDay(briefing.period.from)} a {formatDay(briefing.period.to)}.
-            Horário do estabelecimento. Lançamentos desfeitos ficam de fora.
-          </p>
-          <p className="mt-6 text-[18px] leading-snug">
-            {briefing.customers.total === 0 ? (
-              'Ainda não há clientes neste clube.'
-            ) : (
-              <>
-                <strong>{formatCount(briefing.customers.total)} clientes cadastrados</strong>
-                {visited > 0 && (
-                  <>
-                    , <strong>{briefing.customers.visitedPct}% já vieram</strong>
-                  </>
-                )}
-                {briefing.revenue.earnCents > 0 && (
-                  <>
-                    , e <strong>{formatBrl(briefing.revenue.earnCents)}</strong> em
-                    compras passaram pelo clube
-                  </>
-                )}
-                .
-              </>
-            )}
-          </p>
-
-          <Section title="Clientes cadastrados">
-            <p>
-              <strong>{formatCount(briefing.customers.total)}</strong> clientes no
-              clube. <strong>{formatCount(briefing.customers.withApp)}</strong> já
-              estão no app.
-            </p>
-            <p className="mt-2">
-              <strong>{formatCount(visited)}</strong> tiveram pelo menos uma visita.
-              {briefing.customers.total > 0 && (
-                <> São {briefing.customers.visitedPct}% da base.</>
-              )}
-            </p>
-          </Section>
-
-          <Section title="Frequência">
-            {visited === 0 ? (
-              <p>Ninguém voltou ao clube neste período.</p>
-            ) : (
-              <>
-                <p>
-                  Quem veio, veio em média{' '}
-                  <strong>{formatCount(briefing.frequency.average)} dias</strong>. A
-                  mediana é {formatCount(briefing.frequency.median)}{' '}
-                  {briefing.frequency.median === 1 ? 'dia' : 'dias'}.
-                </p>
-                <Table
-                  headers={['Dias de visita', 'Clientes']}
-                  rows={[
-                    ['1', briefing.frequency.buckets.one],
-                    ['2 ou 3', briefing.frequency.buckets.twoOrThree],
-                    ['4 a 7', briefing.frequency.buckets.fourToSeven],
-                    ['8 ou mais', briefing.frequency.buckets.eightPlus],
-                  ]}
-                />
-                <p className="mt-2">
-                  O cliente que mais voltou veio em{' '}
-                  <strong>{formatCount(briefing.frequency.max)} dias</strong>{' '}
-                  diferentes.
-                </p>
-              </>
-            )}
-          </Section>
-
-          <Section title="Campanhas">
-            {briefing.campaigns.length === 0 ? (
-              <p>Nenhuma campanha neste período.</p>
-            ) : (
-              <Table
-                headers={['Campanha', 'Tipo', 'Situação', 'Movimento', 'Prêmios']}
-                rows={briefing.campaigns.map((campaign) => [
-                  campaign.name,
-                  `${CAMPAIGN_TYPE_LABEL[campaign.type] ?? campaign.type} · ${campaignGoal(campaign)}`,
-                  CAMPAIGN_STATUS_LABEL[campaign.status] ?? campaign.status,
-                  [
-                    campaign.earns > 0
-                      ? `${formatCount(campaign.earns)} acúmulos · ${formatCount(campaign.earnPeople)} pessoas`
-                      : '',
-                    campaign.checkIns > 0
-                      ? `${formatCount(campaign.checkIns)} check-ins`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || '—',
-                  campaign.redeems > 0
-                    ? `${formatCount(campaign.delivered)} de ${formatCount(campaign.redeems)}`
-                    : '—',
-                ])}
-              />
-            )}
-          </Section>
-
-          <Section title="Resgates">
-            {briefing.redeems.count === 0 ? (
-              <p>Nenhum prêmio resgatado neste período.</p>
-            ) : (
-              <p>
-                <strong>{formatCount(briefing.redeems.count)}</strong> prêmios
-                resgatados, por <strong>{formatCount(briefing.redeems.people)}</strong>{' '}
-                {briefing.redeems.people === 1 ? 'cliente' : 'clientes'}.{' '}
-                <strong>{formatCount(briefing.redeems.delivered)}</strong> já foram
-                entregues no balcão.
-              </p>
-            )}
-          </Section>
-
-          {briefing.checkIns.count > 0 && (
-            <Section title="Check-ins">
-              <p>
-                <strong>{formatCount(briefing.checkIns.count)}</strong> check-ins, de{' '}
-                <strong>{formatCount(briefing.checkIns.people)}</strong>{' '}
-                {briefing.checkIns.people === 1 ? 'pessoa' : 'pessoas'}.
-              </p>
-            </Section>
-          )}
-
-          <Section title="Retornos">
-            {visited === 0 ? (
-              <p>Sem visitas para medir retorno.</p>
-            ) : (
-              <p>
-                <strong>{formatCount(briefing.returns.customers)}</strong> clientes
-                voltaram em outro dia. A taxa de retorno é{' '}
-                <strong>{briefing.returns.ratePct}%</strong>: de quem teve visita,{' '}
-                {briefing.returns.ratePct} em cada 100 vieram duas vezes ou mais.
-              </p>
-            )}
-          </Section>
-
-          <Section title="Receita atribuída">
-            {briefing.revenue.purchases === 0 ? (
-              <p>Nenhuma compra com valor foi lançada no acúmulo.</p>
-            ) : (
-              <p>
-                As compras lançadas no acúmulo somam{' '}
-                <strong>{formatBrl(briefing.revenue.earnCents)}</strong>, em{' '}
-                {formatCount(briefing.revenue.purchases)} vendas de{' '}
-                {formatCount(briefing.revenue.purchasePeople)} pessoas. O ticket
-                médio é <strong>{formatBrl(briefing.revenue.ticketCents)}</strong>.
-              </p>
-            )}
-            {briefing.revenue.redeemPurchases > 0 && (
-              <p className="mt-2">
-                Na entrega do prêmio, o valor da compra foi informado em{' '}
-                {formatCount(briefing.revenue.redeemPurchases)}{' '}
-                {briefing.revenue.redeemPurchases === 1 ? 'entrega' : 'entregas'} e
-                soma <strong>{formatBrl(briefing.revenue.redeemCents)}</strong>.
-              </p>
-            )}
-            {(briefing.revenue.cashbackEarnedCents > 0 ||
-              briefing.revenue.cashbackSpentCents > 0) && (
-              <p className="mt-2">
-                O cashback creditou{' '}
-                <strong>{formatBrl(briefing.revenue.cashbackEarnedCents)}</strong> e
-                foi usado em{' '}
-                <strong>{formatBrl(briefing.revenue.cashbackSpentCents)}</strong>.
-              </p>
-            )}
-          </Section>
-
-          <Section title="Uso do painel">
-            <p>
-              A equipe lançou movimento em{' '}
-              <strong>
-                {formatCount(briefing.hub.activeDays)} dos {formatCount(briefing.period.days)} dias
-              </strong>
-              . O WhatsApp da casa está{' '}
-              {briefing.hub.whatsappConnected ? 'conectado' : 'desconectado'}.{' '}
-              {formatCount(briefing.campaigns.length)}{' '}
-              {briefing.campaigns.length === 1 ? 'campanha entra' : 'campanhas entram'}{' '}
-              neste recorte.
-            </p>
-            {briefing.hub.weeks.some((week) => week.people > 0) && (
-              <Table
-                headers={['Semana', 'Pessoas', 'Visitas', 'Compras', 'Reais']}
-                rows={briefing.hub.weeks
-                  .filter((week) => week.people > 0 || week.purchases > 0)
-                  .map((week) => [
-                    formatDay(week.weekStart),
-                    formatCount(week.people),
-                    formatCount(week.visits),
-                    formatCount(week.purchases),
-                    formatBrl(week.spendCents),
-                  ])}
-              />
-            )}
-            <p className="mt-3 text-[13px] text-[var(--color-neutral-500)]">
-              Visita é um dia em que o cliente carimbou, pontuou, fez check-in ou
-              resgatou. Retorno é cliente com dois dias ou mais.
-            </p>
-          </Section>
-        </article>
-      )}
+      {briefing && <BriefingSheet briefing={briefing} />}
     </AdminShell>
   );
 }
 
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
+function BriefingSheet({ briefing }: { briefing: Briefing }) {
+  const { customers, frequency, revenue, redeems, returns, hub, period } = briefing;
+  const visited = customers.visited;
+  const stampCampaigns = briefing.campaigns.filter(
+    (campaign) => campaign.type === 'stamps',
+  );
+  const checkInCampaigns = briefing.campaigns.filter(
+    (campaign) => campaign.type === 'checkin',
+  );
+  const prizeCampaigns = briefing.campaigns
+    .filter((campaign) => campaign.type !== 'stamps' && campaign.type !== 'checkin')
+    .sort(
+      (a, b) =>
+        (a.stampsNeeded ?? Number.MAX_SAFE_INTEGER) -
+          (b.stampsNeeded ?? Number.MAX_SAFE_INTEGER) ||
+        a.name.localeCompare(b.name, 'pt-BR'),
+    );
+  const spendCampaigns = briefing.campaigns.filter(
+    (campaign) => campaign.type === 'spend',
+  );
+  const activePrizes = spendCampaigns.filter(
+    (campaign) => campaign.status === 'active',
+  ).length;
+  const pointsPerReal =
+    spendCampaigns.find((campaign) => campaign.pointsPerReal != null)
+      ?.pointsPerReal ?? null;
+  const activations = prizeCampaigns
+    .map((campaign) => campaign.activatedOn)
+    .filter((day): day is string => Boolean(day))
+    .sort();
+  const earliestActivation = activations[0] ?? null;
+  const deliveredParts = briefing.campaigns
+    .filter((campaign) => campaign.delivered > 0)
+    .sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name, 'pt-BR'))
+    .map(
+      (campaign) => `${formatCount(campaign.delivered)} no ${campaign.name}`,
+    );
+  const money =
+    revenue.pointsPurchases > 0
+      ? {
+          cents: revenue.pointsCents,
+          purchases: revenue.pointsPurchases,
+          people: revenue.pointsPeople,
+          ticket: Math.round(revenue.pointsCents / revenue.pointsPurchases),
+          points: true,
+        }
+      : {
+          cents: revenue.earnCents,
+          purchases: revenue.purchases,
+          people: revenue.purchasePeople,
+          ticket: revenue.ticketCents,
+          points: false,
+        };
+  const rhythm =
+    frequency.median <= 1 &&
+    frequency.buckets.fourToSeven + frequency.buckets.eightPlus > 0;
+  const lastWeek = hub.weeks[hub.weeks.length - 1];
+  const lastWeekOpen = lastWeek ? addDays(lastWeek.weekStart, 6) > period.to : false;
+
   return (
-    <section className="mt-8 border-t border-[var(--color-hairline)] pt-4">
+    <article className="mx-auto max-w-[760px] text-[15px] leading-relaxed text-[var(--color-ink)] print:max-w-none">
+      <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[var(--color-neutral-400)]">
+        Frego · Apresentação de {presentationMonth(briefing.business.timeZone)}
+      </p>
+      <h1 className="mt-2 text-[34px] font-semibold tracking-[-0.03em]">
+        {briefing.business.name}
+      </h1>
+      <p className="mt-2 text-[14px] text-[var(--color-neutral-500)]">
+        {period.firstCycle ? 'Primeiro ciclo, de ' : 'De '}
+        {formatDay(period.from)} a {formatDay(period.to, true)},{' '}
+        {dayPart(briefing.business.timeZone)}. {zoneLabel(briefing.business.timeZone)}.
+        Lançamentos desfeitos ficam de fora.
+      </p>
+
+      <p className="mt-6 text-[18px] leading-snug">
+        {customers.total === 0 ? (
+          'Ainda não há clientes neste clube.'
+        ) : (
+          <>
+            {visited > 0 && <>O clube entrou na rotina da casa. </>}
+            <strong>{formatCount(customers.total)} clientes cadastrados</strong>
+            {visited > 0 && (
+              <>
+                , <strong>{customers.visitedPct}% já vieram</strong>
+              </>
+            )}
+            {money.cents > 0 && (
+              <>
+                , e <strong>{formatBrl(money.cents)}</strong> em compras passaram
+                pelo {money.points ? 'programa de pontos' : 'clube'}
+              </>
+            )}
+            .
+          </>
+        )}
+      </p>
+
+      <div className="mt-8 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-4">
+        <Kpi value={formatCount(customers.total)} label="clientes cadastrados" />
+        <Kpi
+          value={formatCount(frequency.average)}
+          label="dias de visita, em média"
+        />
+        <Kpi value={`${returns.ratePct}%`} label="voltaram em outro dia" />
+        <Kpi
+          value={formatCount(redeems.delivered)}
+          label="prêmios entregues no balcão"
+        />
+      </div>
+
+      <Section title="Clientes cadastrados">
+        <p>
+          <strong>{formatCount(customers.total)}</strong> clientes no clube.{' '}
+          <strong>{formatCount(customers.withApp)}</strong> já estão no app.{' '}
+          <strong>{formatCount(visited)}</strong> tiveram pelo menos uma visita
+          {customers.total > 0 ? `: ${customers.visitedPct}% da base` : ''}.
+        </p>
+      </Section>
+
+      <Section title="Frequência">
+        {visited === 0 ? (
+          <p>Ninguém voltou ao clube neste período.</p>
+        ) : (
+          <>
+            <p>
+              Quem veio, veio em média{' '}
+              <strong>{formatCount(frequency.average)} dias</strong>. A mediana é{' '}
+              {formatCount(frequency.median)}{' '}
+              {frequency.median === 1 ? 'dia' : 'dias'}
+              {rhythm
+                ? ': muita gente ainda está na primeira visita, e um grupo já criou ritmo'
+                : ''}
+              . O cliente que mais voltou veio em{' '}
+              <strong>{formatCount(frequency.max)} dias</strong> diferentes.
+            </p>
+            <Table
+              headers={['Dias de visita', 'Clientes']}
+              rows={[
+                ['1', formatCount(frequency.buckets.one)],
+                ['2 ou 3', formatCount(frequency.buckets.twoOrThree)],
+                ['4 a 7', formatCount(frequency.buckets.fourToSeven)],
+                ['8 ou mais', formatCount(frequency.buckets.eightPlus)],
+              ]}
+            />
+          </>
+        )}
+      </Section>
+
+      <Section title="Campanhas realizadas">
+        {briefing.campaigns.length === 0 ? (
+          <p>Nenhuma campanha neste período.</p>
+        ) : (
+          <>
+            <p>
+              {formatCount(briefing.campaigns.length)}{' '}
+              {briefing.campaigns.length === 1
+                ? 'campanha foi criada e ativada'
+                : 'campanhas foram criadas e ativadas'}{' '}
+              no painel.
+              {stampCampaigns.map((campaign) => ` ${stampStory(campaign)}`)}
+              {checkInCampaigns.map((campaign) => ` ${checkInStory(campaign)}`)}
+            </p>
+            {spendCampaigns.length > 0 && (
+              <p className="mt-3">
+                {revenue.pointsStartedOn ? (
+                  <>Em {formatDay(revenue.pointsStartedOn)} a casa ligou o programa de pontos</>
+                ) : (
+                  <>A casa ligou o programa de pontos</>
+                )}
+                {pointsPerReal != null ? `: ${pointsRule(pointsPerReal)}` : ''}
+                , e o ponto fica na conta até o cliente escolher o prêmio.{' '}
+                {formatCount(activePrizes)}{' '}
+                {activePrizes === 1 ? 'campanha está ativa' : 'campanhas estão ativas'}.
+                {revenue.pointsPurchases > 0 && (
+                  <>
+                    {' '}
+                    O acúmulo foi de {formatCount(revenue.pointsPurchases)} compras,
+                    de {formatCount(revenue.pointsPeople)} pessoas.
+                  </>
+                )}
+              </p>
+            )}
+            {prizeCampaigns.length > 0 && (
+              <Table
+                headers={['Campanha', 'Meta', 'Situação', 'Entregues']}
+                rows={prizeCampaigns.map((campaign) => [
+                  campaign.name,
+                  campaignMeta(campaign),
+                  situation(campaign, earliestActivation),
+                  formatCount(campaign.delivered),
+                ])}
+              />
+            )}
+          </>
+        )}
+      </Section>
+
+      <Section title="Resgates">
+        {redeems.count === 0 ? (
+          <p>Nenhum prêmio resgatado neste período.</p>
+        ) : (
+          <p>
+            <strong>{formatCount(redeems.count)}</strong> prêmios resgatados no app,
+            por <strong>{formatCount(redeems.people)}</strong>{' '}
+            {redeems.people === 1 ? 'cliente' : 'clientes'}.{' '}
+            <strong>{formatCount(redeems.delivered)}</strong> já foram entregues no
+            balcão
+            {deliveredParts.length > 0 ? `: ${joinPt(deliveredParts)}` : ''}.
+            {redeems.loose.length > 0 && (
+              <> {looseSentence(redeems.loose)}</>
+            )}
+          </p>
+        )}
+      </Section>
+
+      <Section title="Retornos">
+        {visited === 0 ? (
+          <p>Sem visitas para medir retorno.</p>
+        ) : (
+          <p>
+            <strong>{formatCount(returns.customers)}</strong> clientes voltaram em
+            outro dia. A taxa de retorno é <strong>{returns.ratePct}%</strong>.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Receita atribuída">
+        {money.purchases === 0 ? (
+          <p>Nenhuma compra com valor foi lançada no acúmulo.</p>
+        ) : (
+          <p>
+            As compras lançadas no acúmulo{money.points ? ' de pontos' : ''} somam{' '}
+            <strong>{formatBrl(money.cents)}</strong>, em{' '}
+            {formatCount(money.purchases)} vendas. O ticket médio é{' '}
+            <strong>{formatBrl(money.ticket)}</strong>.
+          </p>
+        )}
+        {revenue.redeemPurchases > 0 && (
+          <p className="mt-2">
+            Na entrega do prêmio, o valor da compra é opcional. Foi informado em{' '}
+            {formatCount(revenue.redeemPurchases)}{' '}
+            {revenue.redeemPurchases === 1 ? 'entrega' : 'entregas'} e soma{' '}
+            <strong>{formatBrl(revenue.redeemCents)}</strong>.
+          </p>
+        )}
+        {(revenue.cashbackEarnedCents > 0 || revenue.cashbackSpentCents > 0) && (
+          <p className="mt-2">
+            O cashback creditou <strong>{formatBrl(revenue.cashbackEarnedCents)}</strong>{' '}
+            e foi usado em <strong>{formatBrl(revenue.cashbackSpentCents)}</strong>.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Uso do HUB">
+        <p>
+          {hub.weekdays === 7 && (
+            <>A operação está no balcão, todos os dias da semana. </>
+          )}
+          De {formatDay(period.from)} a {formatDay(period.to)}, a equipe lançou
+          movimento em{' '}
+          <strong>
+            {formatCount(hub.activeDays)} dos {formatCount(period.days)} dias
+          </strong>
+          : {formatCount(hub.posts)} lançamentos. O WhatsApp da casa está{' '}
+          {hub.whatsappConnected ? 'conectado' : 'desconectado'}.{' '}
+          {briefing.campaigns.length === 1
+            ? 'A campanha foi montada no painel.'
+            : `As ${formatCount(briefing.campaigns.length)} campanhas foram montadas no painel.`}
+        </p>
+        {hub.weeks.length > 0 && (
+          <Table
+            headers={['Semana', 'Pessoas', 'Visitas', 'Compras', 'Reais']}
+            numeric
+            rows={hub.weeks.map((week) => [
+              weekLabel(week.weekStart, period.from, period.to),
+              formatCount(week.people),
+              formatCount(week.visits),
+              formatCount(week.purchases),
+              formatReais(week.spendCents),
+            ])}
+          />
+        )}
+        <p className="mt-3 text-[13px] text-[var(--color-neutral-500)]">
+          Visita é um dia em que o cliente carimbou, pontuou ou resgatou.
+          {briefing.checkIns.count > 0 && ' Check-in também conta como visita.'}{' '}
+          Retorno é cliente com dois dias ou mais.
+          {lastWeekOpen && lastWeek && (
+            <>
+              {' '}
+              A semana de {formatDay(lastWeek.weekStart)}{' '}
+              {period.endsToday
+                ? 'ainda está em curso.'
+                : `entra até ${formatDay(period.to)}.`}
+            </>
+          )}
+        </p>
+      </Section>
+    </article>
+  );
+}
+
+function looseSentence(
+  loose: Briefing['redeems']['loose'],
+) {
+  return loose
+    .map((redeem) => {
+      const money =
+        redeem.amountCents != null && redeem.amountCents > 0
+          ? `, de ${formatBrl(redeem.amountCents)},`
+          : '';
+      return `Um resgate de ${formatDay(redeem.date)}${money} entrou sem campanha e ${
+        redeem.delivered ? 'foi entregue' : 'ainda não foi entregue'
+      }.`;
+    })
+    .join(' ');
+}
+
+function Kpi({ value, label }: { value: string; label: string }) {
+  return (
+    <div>
+      <p className="text-[36px] font-semibold leading-none tracking-[-0.03em]">
+        {value}
+      </p>
+      <p className="mt-2 max-w-[14ch] text-[13px] leading-snug text-[var(--color-neutral-500)]">
+        {label}
+      </p>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="mt-8">
       <h2 className="text-[18px] font-semibold tracking-[-0.02em]">{title}</h2>
       <div className="mt-2">{children}</div>
     </section>
@@ -446,17 +742,22 @@ function Section({
 function Table({
   headers,
   rows,
+  numeric = false,
 }: {
   headers: string[];
   rows: Array<Array<string | number>>;
+  numeric?: boolean;
 }) {
   return (
-    <div className="mt-3 overflow-x-auto">
+    <div className="mt-4 overflow-x-auto">
       <table className="w-full border-collapse text-left text-[14px]">
         <thead>
-          <tr className="border-b border-[var(--color-hairline)] text-[12px] font-semibold uppercase tracking-[0.04em] text-[var(--color-neutral-400)]">
-            {headers.map((header) => (
-              <th key={header} className="px-2 py-2 font-semibold">
+          <tr className="border-b border-[var(--color-ink)] text-[11px] font-semibold uppercase tracking-[0.06em]">
+            {headers.map((header, index) => (
+              <th
+                key={header}
+                className={`py-2 pr-3 font-semibold ${numeric && index > 0 ? 'text-right' : ''}`}
+              >
                 {header}
               </th>
             ))}
@@ -466,7 +767,10 @@ function Table({
           {rows.map((row, index) => (
             <tr key={index} className="border-b border-[var(--color-hairline)]">
               {row.map((cell, cellIndex) => (
-                <td key={cellIndex} className="px-2 py-2 align-top">
+                <td
+                  key={cellIndex}
+                  className={`py-2 pr-3 align-top ${numeric && cellIndex > 0 ? 'text-right tabular-nums' : ''}`}
+                >
                   {cell}
                 </td>
               ))}

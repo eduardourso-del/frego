@@ -2,7 +2,7 @@ import { prisma } from '@frego/db';
 import { DEFAULT_FUSO } from './br-fuso.js';
 import { isCashbackUnit } from './customer-stats.js';
 import { shouldOmitFromLedger } from './ledger-meta.js';
-import { startOfWeekMonday } from './promo.js';
+import { civilYmd, startOfWeekMonday } from './promo.js';
 import { voucherFromMetadata } from './voucher.js';
 import { addCivilDays, ymdInTimeZone, zonedMidnight } from './zoned-day.js';
 
@@ -15,6 +15,10 @@ export type BriefingCampaign = {
   stampsNeeded: number | null;
   pointsPerReal: number | null;
   cashbackPercent: number | null;
+  cartela: boolean;
+  startsOn: string | null;
+  endsOn: string | null;
+  activatedOn: string | null;
   earns: number;
   earnPeople: number;
   redeems: number;
@@ -34,7 +38,13 @@ export type BriefingWeek = {
 
 export type CallBriefing = {
   business: { id: string; name: string; timeZone: string };
-  period: { from: string; to: string; days: number };
+  period: {
+    from: string;
+    to: string;
+    days: number;
+    firstCycle: boolean;
+    endsToday: boolean;
+  };
   customers: {
     total: number;
     withApp: number;
@@ -48,13 +58,22 @@ export type CallBriefing = {
     buckets: { one: number; twoOrThree: number; fourToSeven: number; eightPlus: number };
   };
   campaigns: BriefingCampaign[];
-  redeems: { count: number; people: number; delivered: number };
+  redeems: {
+    count: number;
+    people: number;
+    delivered: number;
+    loose: Array<{ date: string; amountCents: number | null; delivered: boolean }>;
+  };
   returns: { customers: number; ratePct: number };
   revenue: {
     earnCents: number;
     purchases: number;
     purchasePeople: number;
     ticketCents: number;
+    pointsCents: number;
+    pointsPurchases: number;
+    pointsPeople: number;
+    pointsStartedOn: string | null;
     redeemCents: number;
     redeemPurchases: number;
     cashbackEarnedCents: number;
@@ -63,6 +82,8 @@ export type CallBriefing = {
   checkIns: { count: number; people: number };
   hub: {
     activeDays: number;
+    posts: number;
+    weekdays: number;
     whatsappConnected: boolean;
     weeks: BriefingWeek[];
   };
@@ -93,6 +114,10 @@ type CampaignRow = {
   stampsNeeded: number | null;
   pointsPerReal: number | null;
   cashbackPercent: number | null;
+  cartela: boolean;
+  startsOn: string | null;
+  endsOn: string | null;
+  activatedOn: string | null;
 };
 
 function inRange(ymd: string, from: string, to: string) {
@@ -148,7 +173,13 @@ export function foldCallBriefing(input: {
     activeDays.add(ymd);
   }
 
-  type Camp = BriefingCampaign & { earnIds: Set<string>; redeemIds: Set<string>; checkIds: Set<string> };
+  type Camp = BriefingCampaign & {
+    earnIds: Set<string>;
+    redeemIds: Set<string>;
+    checkIds: Set<string>;
+    firstOn: string | null;
+    lastOn: string | null;
+  };
   const byCampaign = new Map<string, Camp>();
   function camp(id: string): Camp | null {
     const row = input.campaigns.find((item) => item.id === id);
@@ -164,6 +195,12 @@ export function foldCallBriefing(input: {
         delivered: 0,
         checkIns: 0,
         checkInPeople: 0,
+        cartela: row.cartela,
+        startsOn: row.startsOn,
+        endsOn: row.endsOn,
+        activatedOn: row.activatedOn,
+        firstOn: null as string | null,
+        lastOn: null as string | null,
         earnIds: new Set(),
         redeemIds: new Set(),
         checkIds: new Set(),
@@ -186,12 +223,19 @@ export function foldCallBriefing(input: {
   let redeemPurchases = 0;
   let cashbackEarnedCents = 0;
   let cashbackSpentCents = 0;
+  let posts = 0;
+  let pointsCents = 0;
+  let pointsPurchases = 0;
+  const pointsPeople = new Set<string>();
+  let pointsStartedOn: string | null = null;
+  const looseRedeems: CallBriefing['redeems']['loose'] = [];
   const weekPurchases = new Map<string, { purchases: number; spendCents: number }>();
 
   for (const tx of input.transactions) {
     if (shouldOmitFromLedger(tx.metadata)) continue;
     const ymd = ymdInTimeZone(tx.createdAt, zone);
     if (!inRange(ymd, from, to)) continue;
+    posts += 1;
     touch(tx.membershipId, ymd);
     const week = startOfWeekMonday(ymd);
     if (isCashbackUnit(tx.unitKind)) {
@@ -216,6 +260,13 @@ export function foldCallBriefing(input: {
         redeemCents += tx.amountCents ?? 0;
         redeemPurchases += 1;
       }
+      if (!tx.campaignId) {
+        looseRedeems.push({
+          date: ymd,
+          amountCents: tx.amountCents,
+          delivered: deliveredRedeem(tx),
+        });
+      }
       continue;
     }
     if (tx.campaignId) {
@@ -223,16 +274,28 @@ export function foldCallBriefing(input: {
       if (bucket) {
         bucket.earns += 1;
         bucket.earnIds.add(tx.membershipId);
+        if (!bucket.firstOn || ymd < bucket.firstOn) bucket.firstOn = ymd;
+        if (!bucket.lastOn || ymd > bucket.lastOn) bucket.lastOn = ymd;
       }
     }
     if ((tx.amountCents ?? 0) > 0) {
-      earnCents += tx.amountCents ?? 0;
+      const cents = tx.amountCents ?? 0;
+      earnCents += cents;
       purchases += 1;
       purchasePeople.add(tx.membershipId);
       const current = weekPurchases.get(week) ?? { purchases: 0, spendCents: 0 };
       current.purchases += 1;
-      current.spendCents += tx.amountCents ?? 0;
+      current.spendCents += cents;
       weekPurchases.set(week, current);
+      const campaignType = tx.campaignId
+        ? input.campaigns.find((item) => item.id === tx.campaignId)?.type
+        : null;
+      if (tx.unitKind === 'points' || campaignType === 'spend') {
+        pointsCents += cents;
+        pointsPurchases += 1;
+        pointsPeople.add(tx.membershipId);
+        if (!pointsStartedOn || ymd < pointsStartedOn) pointsStartedOn = ymd;
+      }
     }
   }
 
@@ -247,6 +310,8 @@ export function foldCallBriefing(input: {
     if (bucket) {
       bucket.checkIns += 1;
       bucket.checkIds.add(row.membershipId);
+      if (!bucket.firstOn || row.civilDate < bucket.firstOn) bucket.firstOn = row.civilDate;
+      if (!bucket.lastOn || row.civilDate > bucket.lastOn) bucket.lastOn = row.civilDate;
     }
   }
 
@@ -293,13 +358,21 @@ export function foldCallBriefing(input: {
   const campaigns = [...byCampaign.values()]
     .map((bucket) => ({
       id: bucket.id,
-      name: bucket.name,
+      name: bucket.name.trim(),
       type: bucket.type,
       status: bucket.status,
       rewardTitle: bucket.rewardTitle,
       stampsNeeded: bucket.stampsNeeded,
       pointsPerReal: bucket.pointsPerReal,
       cashbackPercent: bucket.cashbackPercent,
+      cartela: bucket.cartela,
+      startsOn: bucket.startsOn ?? bucket.firstOn,
+      endsOn:
+        bucket.endsOn ??
+        (bucket.status === 'paused' || bucket.status === 'archived'
+          ? bucket.lastOn
+          : null),
+      activatedOn: bucket.activatedOn,
       earns: bucket.earns,
       earnPeople: bucket.earnIds.size,
       redeems: bucket.redeems,
@@ -324,7 +397,13 @@ export function foldCallBriefing(input: {
   const total = input.members.length;
   return {
     business: input.business,
-    period: { from, to, days: inclusiveDays(from, to) },
+    period: {
+      from,
+      to,
+      days: inclusiveDays(from, to),
+      firstCycle: false,
+      endsToday: false,
+    },
     customers: {
       total,
       withApp: input.members.filter((member) => member.hasApp).length,
@@ -341,7 +420,12 @@ export function foldCallBriefing(input: {
       buckets,
     },
     campaigns,
-    redeems: { count: redeems, people: redeemPeople.size, delivered },
+    redeems: {
+      count: redeems,
+      people: redeemPeople.size,
+      delivered,
+      loose: looseRedeems,
+    },
     returns: {
       customers: returned,
       ratePct: visited === 0 ? 0 : Math.round((returned / visited) * 100),
@@ -351,6 +435,10 @@ export function foldCallBriefing(input: {
       purchases,
       purchasePeople: purchasePeople.size,
       ticketCents: purchases === 0 ? 0 : Math.round(earnCents / purchases),
+      pointsCents,
+      pointsPurchases,
+      pointsPeople: pointsPeople.size,
+      pointsStartedOn,
       redeemCents,
       redeemPurchases,
       cashbackEarnedCents,
@@ -359,6 +447,13 @@ export function foldCallBriefing(input: {
     checkIns: { count: checkIns, people: checkPeople.size },
     hub: {
       activeDays: activeDays.size,
+      posts,
+      weekdays: new Set(
+        [...activeDays].map((ymd) => {
+          const [year, month, day] = ymd.split('-').map(Number);
+          return new Date(Date.UTC(year!, (month ?? 1) - 1, day)).getUTCDay();
+        }),
+      ).size,
       whatsappConnected: input.whatsappConnected,
       weeks,
     },
@@ -414,6 +509,10 @@ export async function loadCallBriefing(
         stampsNeeded: true,
         pointsPerReal: true,
         cashbackPercent: true,
+        cartela: true,
+        startsOn: true,
+        endsOn: true,
+        activatedAt: true,
       },
     }),
     prisma.transaction.findMany({
@@ -439,7 +538,7 @@ export async function loadCallBriefing(
     }),
   ]);
 
-  return foldCallBriefing({
+  const briefing = foldCallBriefing({
     business: { id: business.id, name: business.name, timeZone },
     from,
     to,
@@ -448,8 +547,26 @@ export async function loadCallBriefing(
       id: member.id,
       hasApp: member.customer.firebaseUid != null,
     })),
-    campaigns,
+    campaigns: campaigns.map((campaign) => ({
+      id: campaign.id,
+      name: campaign.name,
+      type: campaign.type,
+      status: campaign.status,
+      rewardTitle: campaign.rewardTitle,
+      stampsNeeded: campaign.stampsNeeded,
+      pointsPerReal: campaign.pointsPerReal,
+      cashbackPercent: campaign.cashbackPercent,
+      cartela: campaign.cartela,
+      startsOn: civilYmd(campaign.startsOn),
+      endsOn: civilYmd(campaign.endsOn),
+      activatedOn: campaign.activatedAt
+        ? ymdInTimeZone(campaign.activatedAt, timeZone)
+        : null,
+    })),
     transactions,
     checkIns,
   });
+  briefing.period.firstCycle = from === ymdInTimeZone(business.createdAt, timeZone);
+  briefing.period.endsToday = to === today;
+  return briefing;
 }

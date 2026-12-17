@@ -28,6 +28,10 @@ describe('call briefing', () => {
           stampsNeeded: null,
           pointsPerReal: 1,
           cashbackPercent: null,
+          cartela: false,
+          startsOn: null,
+          endsOn: null,
+          activatedOn: '2026-10-08',
         },
       ],
       transactions: [
@@ -91,10 +95,15 @@ describe('call briefing', () => {
     assert.equal(briefing.returns.ratePct, 50);
     assert.equal(briefing.revenue.earnCents, 15_000);
     assert.equal(briefing.revenue.purchases, 2);
+    assert.equal(briefing.revenue.pointsPurchases, 2);
+    assert.equal(briefing.revenue.pointsStartedOn, '2026-10-08');
+    assert.equal(briefing.hub.weekdays, 3);
     assert.equal(briefing.redeems.count, 1);
     assert.equal(briefing.redeems.delivered, 1);
     assert.equal(briefing.checkIns.count, 1);
     assert.equal(briefing.hub.activeDays, 3);
+    assert.equal(briefing.hub.posts, 3);
+    assert.equal(briefing.redeems.loose.length, 0);
     assert.equal(briefing.campaigns[0]?.earns, 2);
     assert.equal(briefing.campaigns[0]?.checkIns, 1);
   });
