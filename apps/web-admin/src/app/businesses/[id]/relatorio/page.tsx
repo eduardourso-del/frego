@@ -230,7 +230,11 @@ function campaignMeta(campaign: Campaign) {
   if (campaign.type === 'checkin' && campaign.stampsNeeded) {
     return `${formatCount(campaign.stampsNeeded)} check-ins`;
   }
-  return campaign.rewardTitle ?? '—';
+  if (campaign.type === 'visits' && campaign.stampsNeeded) {
+    return `${formatCount(campaign.stampsNeeded)} visitas`;
+  }
+  if (campaign.rewardTitle) return campaign.rewardTitle;
+  return '—';
 }
 
 function situation(campaign: Campaign, earliest: string | null) {
@@ -409,14 +413,16 @@ function BriefingSheet({ briefing }: { briefing: Briefing }) {
   const checkInCampaigns = briefing.campaigns.filter(
     (campaign) => campaign.type === 'checkin',
   );
-  const prizeCampaigns = briefing.campaigns
-    .filter((campaign) => campaign.type !== 'stamps' && campaign.type !== 'checkin')
+  const tableCampaigns = briefing.campaigns
+    .filter((campaign) => campaign.type !== 'stamps')
     .sort(
       (a, b) =>
+        b.checkIns - a.checkIns ||
         (a.stampsNeeded ?? Number.MAX_SAFE_INTEGER) -
           (b.stampsNeeded ?? Number.MAX_SAFE_INTEGER) ||
         a.name.localeCompare(b.name, 'pt-BR'),
     );
+  const showCheckIns = briefing.checkIns.count > 0;
   const spendCampaigns = briefing.campaigns.filter(
     (campaign) => campaign.type === 'spend',
   );
@@ -426,7 +432,7 @@ function BriefingSheet({ briefing }: { briefing: Briefing }) {
   const pointsPerReal =
     spendCampaigns.find((campaign) => campaign.pointsPerReal != null)
       ?.pointsPerReal ?? null;
-  const activations = prizeCampaigns
+  const activations = tableCampaigns
     .map((campaign) => campaign.activatedOn)
     .filter((day): day is string => Boolean(day))
     .sort();
@@ -582,15 +588,23 @@ function BriefingSheet({ briefing }: { briefing: Briefing }) {
                 )}
               </p>
             )}
-            {prizeCampaigns.length > 0 && (
+            {tableCampaigns.length > 0 && (
               <Table
-                headers={['Campanha', 'Meta', 'Situação', 'Entregues']}
-                rows={prizeCampaigns.map((campaign) => [
-                  campaign.name,
-                  campaignMeta(campaign),
-                  situation(campaign, earliestActivation),
-                  formatCount(campaign.delivered),
-                ])}
+                headers={
+                  showCheckIns
+                    ? ['Campanha', 'Meta', 'Situação', 'Check-ins', 'Entregues']
+                    : ['Campanha', 'Meta', 'Situação', 'Entregues']
+                }
+                rows={tableCampaigns.map((campaign) => {
+                  const row = [
+                    campaign.name,
+                    campaignMeta(campaign),
+                    situation(campaign, earliestActivation),
+                  ];
+                  if (showCheckIns) row.push(formatCount(campaign.checkIns));
+                  row.push(formatCount(campaign.delivered));
+                  return row;
+                })}
               />
             )}
           </>
